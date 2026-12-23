@@ -62,6 +62,16 @@ export function covers(a, b) {
   return false;
 }
 
+/** True when this node, or a folder around it, was cleaned since the scan. */
+export function isGone(index, gone = store.state.gone) {
+  if (!gone.size) return false;
+  for (let i = index, hops = 0; i >= 0 && hops < 128; i = nodes()[i].p, hops += 1) {
+    if (gone.has(i)) return true;
+    if (i === 0) break;
+  }
+  return false;
+}
+
 /** Tier of this node or its nearest claimed ancestor. */
 export function inheritedTier(index) {
   let i = index;
@@ -127,5 +137,5 @@ export function collapseToFolders(leaves, current, drawnUnder) {
 }
 
 export const tree = {
-  nameOf, sizeOf, ruleOf, childrenOf, parentOf, claimedAncestor, pathOf, ancestry, covers, inheritedTier, selectedAncestor, collapseToFolders,
+  nameOf, sizeOf, ruleOf, childrenOf, parentOf, claimedAncestor, pathOf, ancestry, covers, isGone, inheritedTier, selectedAncestor, collapseToFolders,
 };

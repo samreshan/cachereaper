@@ -6,6 +6,7 @@
 // One small state object is shared by the sidebar card, the notes sheet and the
 // Settings pane, so they can never disagree about a download.
 import { human } from "../core/format.js";
+import { updateGaveUp } from "../core/closing.js";
 import { errorText } from "../core/ipc.js";
 
 const listeners = new Set();
@@ -85,7 +86,7 @@ export async function checkForUpdate(ctx, { manual = false, quiet = false } = {}
 export async function installUpdate(ctx) {
   if (updates.state.status === "installing" || !updates.state.info) return;
   // Installing restarts the app, which must not happen in the middle of a delete.
-  if (ctx.store.state.changing) { ctx.ui.toast(ctx.scan.busyReason()); return; }
+  if (ctx.store.state.changing || ctx.store.state.closing) { ctx.ui.toast(ctx.scan.busyReason()); return; }
   ctx.store.state.updating = true;
   set({ status: "installing", progress: null, error: "" });
   try {
@@ -95,12 +96,14 @@ export async function installUpdate(ctx) {
     await progressBound;
     await ctx.call("update_install");
   } catch (error) {
-    console.error(error);
+    const refused = ctx.scan.refusal(error);
     const message = errorText(error);
+    if (!refused) console.error(error);
     ctx.store.state.updating = false;
+    updateGaveUp();
     dismissed = false;
-    set({ status: "available", progress: null, error: message });
-    ctx.ui.toast(`Update failed: ${message}`, { tone: "error" });
+    set({ status: "available", progress: null, error: refused ? "" : message });
+    ctx.ui.toast(refused || `Update failed: ${message}`, { tone: refused ? "info" : "error" });
   }
 }
 

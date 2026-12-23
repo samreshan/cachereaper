@@ -307,7 +307,9 @@ export default {
       this.load();
     } catch (error) {
       button.setBusy(false);
-      ui.alertDialog({ title: "Could not put the file back", message: errorText(error), detail: record.original_path });
+      const refused = scan.refusal(error);
+      if (refused) ui.toast(refused);
+      else ui.alertDialog({ title: "Could not put the file back", message: errorText(error), detail: record.original_path });
     }
   },
 
@@ -323,7 +325,9 @@ export default {
       await scan.changeFiles(() => call("quarantine_expire", { id: record.id, confirmation: expiry.phrase }));
       ui.toast(`Freed ${human(record.logical_size || 0)}`, { tone: "success" });
     } catch (error) {
-      ui.alertDialog({ title: "The file was not deleted", message: errorText(error), detail: record.original_path });
+      const refused = scan.refusal(error);
+      if (refused) ui.toast(`${refused} The file was not deleted.`);
+      else ui.alertDialog({ title: "The file was not deleted", message: errorText(error), detail: record.original_path });
     }
     this.load();
   },

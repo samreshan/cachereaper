@@ -201,6 +201,7 @@ function matches(el, selector) {
 const target = () => { const el = new Element("window"); return { addEventListener: el.addEventListener.bind(el), removeEventListener: el.removeEventListener.bind(el), fire: el.fire.bind(el) }; };
 const clipboard = [];
 const stored = new Map();
+const media = new Map(); // query -> its one answer, so a check can turn it on
 const globals = {
   Node, Element,
   location: { search: "", protocol: "tauri:", hostname: "localhost" },
@@ -210,7 +211,7 @@ const globals = {
   cancelAnimationFrame: (id) => clearTimeout(id),
   getComputedStyle: () => ({ overflowY: "auto", getPropertyValue: () => "#888888" }),
   ResizeObserver: class { observe() {} disconnect() {} },
-  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  matchMedia: (query) => { if (!media.has(query)) media.set(query, { matches: false, addEventListener() {}, removeEventListener() {} }); return media.get(query); },
 };
 globals.document = Object.assign(target(), {
   documentElement: new Element("html"), body: new Element("body"), activeElement: null,
@@ -237,9 +238,10 @@ ok(!lost.isDemo && await lost.call("config_get").then(() => false, (error) => /c
 
 const { commands, on, emit } = await import("../dist/core/stub.js");
 const calls = [];
+const heard = []; // events in the order they were listened for
 window.__TAURI__ = {
   core: { invoke: async (command, args) => { calls.push({ command, args }); if (!commands[command]) throw new Error(`Unknown command: ${command}`); return commands[command](args || {}); } },
-  event: { listen: async (event, fn) => on(event, (payload) => fn({ payload })) },
+  event: { listen: async (event, fn) => heard.push(event) && on(event, (payload) => fn({ payload })) },
 };
 const problems = [];
 console.error = (...args) => problems.push(args.map(String).join(" "));
@@ -290,6 +292,8 @@ const DELETES = /\b(clean|delete|remove|trash|quarantine)\b/i;
 await part("start screen", async () => {
   const view = byId("view-overview");
   ok(!made("scan_request").length, "opening the app scans nothing");
+  ok(heard[0] === "waiting-to-close" && !heard.includes("scan-progress"), "a quit that has to wait is heard before the first scan");
+  ok(byId("closing").getAttribute("role") === "status" && !textOf(byId("closing")), "and nothing is said until then");
   ok(petsAlive.size === 2 && view.querySelector(".reaper"), "he sleeps on the start screen, besides the logo");
   ok(find(view, "Scan home folder"), "the start screen offers the home folder");
   ok(/Scanning only reads. Nothing is deleted until you confirm/.test(textOf(view)), "the start screen says a scan is read-only");
@@ -478,6 +482,125 @@ await part("one thing at a time", async () => {
   button(view, "Rescan").click();
   await idle();
   ok(selection.safe().bytes < before && !store.state.cleaned, "a finished scan brings the totals back");
+});
+
+const errors = () => byId("toasts").querySelectorAll(".toast-error").length;
+const clearToasts = () => { for (const node of [...byId("toasts").childNodes]) node.remove(); };
+const refusing = async (command, message, work) => {
+  const answer = commands[command];
+  commands[command] = async () => { throw message; }; // as Tauri rejects, with plain text
+  try { await work(); } finally { commands[command] = answer; }
+};
+const closingRust = read("../src-tauri/src/closing.rs", dist);
+
+await part("busy is not an error", async () => {
+  const { refusal, startScan } = await import("../dist/core/scan.js");
+  const production = closingRust.slice(0, closingRust.indexOf("#[cfg(test)]"));
+  const sentences = [...production.matchAll(/"((?:Wait for|Files are|An update is|CacheReaper is closing|The update was not)[^"]*)"/g)].map(([, text]) => text);
+  ok(sentences.length === 6 && sentences.every((text) => refusal(text) === text && refusal(new Error(text)) === text), `every refusal in closing.rs is known here: ${sentences.length}`);
+  ok(!refusal("permission denied: /Users/you") && !refusal("scan cancelled") && !refusal(undefined), "a real failure is not taken for one");
+  const moving = sentences.find((text) => /^Files are/.test(text));
+  const logged = problems.length;
+  clearToasts();
+  const { payload } = store.state;
+  await refusing("scan_request", moving, async () => {
+    ok(await startScan({ skipAccess: true }) === false, "a refused scan does not start");
+    ok(!store.state.scanning && store.state.payload === payload && !store.state.scanError && textOf(byId("toasts")) === moving && !errors(), "it says why, plainly, and the results stay");
+    store.state.payload = null;
+    clearToasts();
+    await startScan({ skipAccess: true });
+    ok(!store.state.scanError && textOf(byId("toasts")) === moving, "not even the first scan turns it into an error page");
+    store.set({ payload }, "scan");
+  });
+  clearToasts();
+  await refusing("scan_request", sentences.find((text) => /is closing/.test(text)), async () => {
+    await startScan({ skipAccess: true });
+    ok(!textOf(byId("toasts")) && !store.state.scanError, "a scan that meets a closing app says nothing");
+  });
+
+  go("developer");
+  await pause(0);
+  selection.replace([store.state.findings.find((finding) => finding.tier !== "high" && selection.canSelect(finding.node_id)).node_id]);
+  await refusing("delete_targets", moving, async () => {
+    button(byId("selection-host"), "Review and clean").click();
+    const box = await sheet("review");
+    button(box, /^Clean \d/).click();
+    await until(() => /Nothing was deleted\./.test(textOf(box)), "calm refusal");
+    ok(box.querySelector(".notice-info") && !box.querySelector(".notice-error") && find(box, /^Clean \d/) && selection.size === 1, "a refused clean stays in the review, with what was chosen");
+    closeAll();
+  });
+  selection.clear();
+
+  const view = go("history");
+  button(view, "Quarantine").click();
+  const back = await until(() => find(view, "Put back"), "quarantine");
+  await refusing("quarantine_restore", moving, async () => {
+    back.click();
+    await until(() => textOf(byId("toasts")).includes(moving), "calm refusal");
+    ok(!overlay() && !errors() && find(view, "Put back"), "a file that cannot be put back yet can be tried again");
+  });
+  button(view, "Activity").click();
+  ok(problems.length === logged, "none of it is logged as a failure");
+  clearToasts();
+});
+
+await part("the map after a clean", async () => {
+  const { default: map } = await import("../dist/views/map.js");
+  const { tree } = await import("../dist/core/tree.js");
+  const calm = media.get("(prefers-reduced-motion: reduce)");
+  const view = go("map");
+  const cleanOne = async () => {
+    await pause(0);
+    const { node_id: id } = store.state.findings.find((finding) => finding.tier !== "high" && selection.canSelect(finding.node_id) && map.layout().byNode.has(finding.node_id));
+    selection.replace([id]);
+    button(byId("selection-host"), "Review and clean").click();
+    const box = await sheet("review");
+    button(box, /^Clean \d/).click();
+    await until(() => find(box, "Done"), "receipt");
+    ok(!store.state.gone.size && !map.reaping, "the map waits until the receipt is closed");
+    return { id, box, old: store.state.payload };
+  };
+  const plain = (id) => map.painter().fill(map.layout().byNode.get(id));
+
+  let { id, box, old } = await cleanOne();
+  ok(store.state.scanning, "the next scan is not held back for it");
+  const coloured = plain(id);
+  button(box, "Done").click();
+  await until(() => map.reaping, "flash");
+  ok(store.state.payload === old && tree.isGone(id) && plain(id) !== coloured && map.painter().key(map.layout().byNode.get(id)) === null, "the block is already grey under the flash");
+  ok(map.reaping.plan.tiles.length && map.reaping.plan.tiles.every((tile) => tile.fill === coloured), "and the pixels that fall keep the colour it had");
+  const facts = map.facts(map.layout().byNode.get(id));
+  ok(/Already cleaned/.test(facts.note) && facts.claimed === null && !facts.actions.some((action) => /select/.test(action)), "its card says so and offers nothing to select");
+  ok(!selection.canSelect(id) && /Already cleaned/.test(selection.blockedReason(id)), "and it cannot be chosen again");
+  await idle();
+  ok(store.state.payload !== old && !map.reaping && !store.state.gone.size, "new results end the flash and start clean");
+
+  ({ id, box, old } = await cleanOne());
+  button(box, "View in History").click();
+  await pause(0);
+  ok(!map.reaping && tree.isGone(id), "no flash for someone who went elsewhere");
+  go("map");
+  ok(!map.reaping && map.painter().key(map.layout().byNode.get(id)) === null, "they find it grey");
+  await idle();
+
+  calm.matches = true;
+  ({ id, box } = await cleanOne());
+  button(box, "Done").click();
+  await pause(0);
+  ok(tree.isGone(id) && !map.reaping, "with reduced motion it goes straight to grey");
+  calm.matches = false;
+  await idle();
+  ok(view && !map.message.childNodes.length, "nothing sleeps behind the map");
+});
+
+await part("what counts as removed", async () => {
+  const { removedPaths } = await import("../dist/flows/clean.js");
+  const targets = ["/a", "/b", "/c"].map((path) => ({ path }));
+  const gone = (result, receipt) => [...removedPaths(targets, result, receipt)].join();
+  ok(gone({ removed: 2, skipped: ["/b: changed"] }, null) === "/a,/c", "without a receipt, what was not skipped");
+  ok(gone({ removed: 1, skipped: ["/b: changed"] }, null) === "", "but only when the count agrees");
+  ok(gone({ removed: 1, skipped: [], audit_error: "disk full" }, null) === "", "and never after a receipt that broke off");
+  ok(gone({ removed: 1, skipped: [], audit_error: "disk full" }, { items: [{ path: "/a", status: "removed" }, { path: "/b", status: "skipped" }] }) === "/a", "otherwise what the receipt lists as removed");
 });
 
 await part("lists and the keyboard", async () => {
@@ -726,6 +849,53 @@ await part("the reaper", async () => {
   ok(petsAlive.size === [...petsAlive].filter((el) => el.isConnected).length, "leaving About stops him");
 });
 
+await part("the empty map", async () => {
+  const { default: map } = await import("../dist/views/map.js");
+  const { payload } = store.state;
+  const view = go("map");
+  store.set({ payload: null }, "scan");
+  ok(view.querySelector(".state-pet .reaper") && button(map.message, "Map entire disk").classes.has("btn-brand") && !button(map.message, "Home folder only").classes.has("btn-brand"), "before a scan he sleeps there, with one brand button");
+  store.set({ payload }, "scan");
+  ok(!map.message.childNodes.length && !view.querySelector(".reaper"), "and leaves when there is a map");
+});
+
+// Last: after a quit nothing starts again.
+await part("waiting to close", async () => {
+  const { startScan, changeFiles, busyReason } = await import("../dist/core/scan.js");
+  const { updateGaveUp } = await import("../dist/core/closing.js");
+  const line = byId("closing");
+  closeAll();
+  await until(() => !store.state.updating, "the failed update");
+  clearToasts();
+  const scans = made("scan_request").length;
+
+  emit("waiting-to-close", { reason: "update", activity: "clean", limit_ms: 300000 });
+  ok(/^Finishing with your files first\. CacheReaper will install the update and restart/.test(textOf(line)) && line.classes.has("is-open"), "an update that waits says so");
+  ok(await startScan({ skipAccess: true }) === false && made("scan_request").length === scans, "and no scan gets in its way");
+  updateGaveUp();
+  ok(!textOf(line) && !line.classes.has("is-open") && !store.state.closing, "an update that was not installed takes the line away");
+
+  go("developer");
+  await pause(0);
+  selection.replace([store.state.findings.find((finding) => finding.tier !== "high" && selection.canSelect(finding.node_id)).node_id]);
+  button(byId("selection-host"), "Review and clean").click();
+  const box = await sheet("review");
+  button(box, /^Clean \d/).click();
+  await until(() => store.state.changing, "cleaning");
+  for (let i = 0; i < 2; i += 1) emit("waiting-to-close", { reason: "quit", activity: "clean", limit_ms: 300000 });
+  const words = "Finishing with your files first. CacheReaper will quit by itself when it is done.";
+  ok(textOf(line) === words, "a quit that waits says that it will happen by itself");
+  emit("waiting-to-close", { reason: "update", activity: "clean", limit_ms: 300000 });
+  updateGaveUp();
+  ok(textOf(line) === words, "and nothing takes that back");
+  await until(() => find(box, "Done"), "receipt");
+  await pause(50);
+  ok(made("scan_request").length === scans && !store.state.scanning && !store.state.scanError, "the scan after a clean is left out");
+  ok(!textOf(byId("toasts")) && !errors(), "so nothing flashes");
+  closeAll();
+  ok(/is closing/.test(busyReason()) && await changeFiles(() => ok(false, "nothing may start")).then(() => false, () => true), "and nothing new starts");
+});
+
 // ---- frontend and backend agree -------------------------------------------------
 
 const files = fs.readdirSync(dist, { recursive: true }).map((name) => String(name).replaceAll("\\", "/"));
@@ -786,8 +956,8 @@ for (const { command, args } of calls) {
   if (!fits) ok(false, `${command}(${given}) matches fn ${command}(${params.map((param) => param.name)})`);
 }
 const events = new Set(scripts.filter((name) => name !== "core/stub.js").flatMap((name) => [...code(name).matchAll(/\blisten\("([\w-]+)"/g)].map(([, event]) => event)));
-const emitted = rust + read("../src-tauri/src/watcher.rs", dist);
-ok(events.size === 3 && [...events].every((event) => emitted.includes(`"${event}"`)), "every event the window listens for is sent by the backend");
+const emitted = rust + read("../src-tauri/src/watcher.rs", dist) + closingRust;
+ok(events.size === 4 && [...events].every((event) => emitted.includes(`"${event}"`)), "every event the window listens for is sent by the backend");
 
 // ---- WebKit on macOS 11, the oldest the app supports ----------------------------------
 

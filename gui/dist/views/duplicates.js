@@ -302,8 +302,14 @@ export default {
         : ctx.call("quarantine_duplicate", { input })));
     } catch (error) {
       const message = errorText(error);
-      console.error(error);
       this.busy = null;
+      const refused = scan.refusal(error);
+      if (refused) {
+        this.render();
+        ui.toast(`${refused} Nothing was moved.`);
+        return;
+      }
+      console.error(error);
       if (/scan again/i.test(message)) this.spent = payload.scan_id;
       this.render();
       ui.alertDialog({ title: `Could not move “${file.name}”`, message: "CacheReaper stopped because something did not check out.", detail: message });

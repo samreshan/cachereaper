@@ -8,6 +8,8 @@
 //   "config"    config
 //   "view"      view (shell only)
 //   "stale"     stale: files changed on disk since the scan
+//   "gone"      gone: cleaned items, once the receipt has been closed
+//   "closing"   closing
 
 const listeners = new Set();
 
@@ -26,6 +28,8 @@ export const store = {
     scanError: null,        // message when a scan failed and there is nothing to show
     stale: false,
     cleaned: false,         // something was cleaned since the scan, so its totals are too high
+    gone: new Set(),        // node ids removed since the scan, for certain
+    closing: null,          // { reason: "quit" | "update", activity } while the backend holds one back
     changing: false,        // files are being cleaned or moved; see core/scan.js
     updating: false,        // an update is being installed and will restart the app
     config: null,

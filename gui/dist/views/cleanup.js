@@ -166,6 +166,7 @@ const createView = (id) => ({
     const unreadable = s.payload?.stats?.unreadable || 0;
     for (const finding of mine.findings) {
       const size = Number(finding.reclaimable_size) || 0;
+      if (selection.resolve(finding.node_id).reason === "gone") continue; // cleaned, and only a scan takes it off the list
       if (this.blocked.has(finding.node_id)) { viewOnly += size; continue; }
       bytes += size;
       count += 1;

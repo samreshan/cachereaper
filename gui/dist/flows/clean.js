@@ -14,6 +14,19 @@ const REAP_MS = 1400; // a little longer than one reap
 
 const sentence = (text) => { const value = String(text || "").trim(); return value ? value.charAt(0).toUpperCase() + value.slice(1) : ""; };
 
+/**
+ * Paths that are certainly gone: what the receipt says was removed, or without one
+ * every target that was not skipped, if that adds up. Otherwise none.
+ */
+export function removedPaths(targets, result, receipt) {
+  const listed = new Set((receipt?.items || []).filter((item) => item.status === "removed").map((item) => item.path));
+  const certain = targets.map((target) => target.path).filter((path) => listed.has(path));
+  if (certain.length || result.audit_error) return new Set(certain);
+  const skipped = new Set((result.skipped || []).map((line) => splitSkipped(line, targets).path));
+  const rest = targets.map((target) => target.path).filter((path) => !skipped.has(path));
+  return new Set(rest.length === result.removed ? rest : []);
+}
+
 /** Backend lines read "path: why". Paths can contain ": ", so match known ones. */
 export function splitSkipped(line, targets) {
   const text = String(line);
@@ -64,7 +77,8 @@ function run(ctx) {
   let cleaned = false;
   let trial = null; // last test run
   let typed = "";
-  let problem = "";
+  let problem = null; // { tone, text }
+  let gone = []; // node ids that were removed
 
   const pinned = h("div", { class: "clean-pinned" });
   const box = ui.sheet({ title: " ", subtitle: " ", width: 600, class: "clean-sheet", content: [], actions: [] });
@@ -203,7 +217,7 @@ function run(ctx) {
       onEnter: () => { if (!confirmButton.disabled) clean(); },
     });
     fill(pinned,
-      problem && ui.notice({ tone: "error", text: problem }),
+      problem && ui.notice(problem),
       trial && ui.notice({
         tone: trial.skipped.length ? "warning" : "info",
         text: `Test done. ${plural(trial.removed, "item")}, ${human(trial.freed)}, can be cleaned${trial.skipped.length ? ` and ${format.count(trial.skipped.length)} would be skipped` : ""}. Nothing was deleted.`,
@@ -215,12 +229,19 @@ function run(ctx) {
     return input;
   }
 
+  /** Being busy is not a failure: it is said plainly and nothing is logged. */
+  function explain(error, lead) {
+    const refused = scan.refusal(error);
+    if (!refused) console.error(error);
+    problem = refused ? { tone: "info", text: `${refused} Nothing was deleted.` } : { tone: "error", text: `${lead}: ${errorText(error)}` };
+  }
+
   const current = () => !store.state.scanning && store.state.payload === evidence;
 
   async function test() {
     if (stage !== "review" || !current()) return;
     const targets = selection.targets();
-    problem = "";
+    problem = null;
     stage = "testing";
     box.setDismissible(false);
     for (const node of box.el.querySelectorAll("button, input")) node.disabled = true;
@@ -229,8 +250,7 @@ function run(ctx) {
       const result = await call("delete_targets", { targets, dryRun: true });
       trial = { freed: result.freed, removed: result.removed, skipped: (result.skipped || []).map((line) => splitSkipped(line, targets)) };
     } catch (error) {
-      console.error(error);
-      problem = `Could not run the test: ${errorText(error)}`;
+      explain(error, "Could not run the test");
     }
     stage = "review";
     box.setDismissible(true);
@@ -247,17 +267,18 @@ function run(ctx) {
     const phrase = selection.requiredPhrase();
     if (phrase && typed !== phrase) return;
     const targets = selection.targets();
+    const ids = selection.ids(); // in the same order
     if (!targets.length) return;
     const { bytes, count } = selection.stats();
 
     stage = "cleaning";
-    problem = "";
+    problem = null;
     box.setDismissible(false);
     head(`Cleaning ${human(bytes)}`, "");
     pinned.hidden = true;
     box.footer.hidden = true;
     fill(box.body, h("div", { class: "clean-working clean-fade", role: "status" },
-      ui.progressBar(null, "Cleaning"), h("p", null, `Checking and removing ${plural(count, "item")}. This can take a few minutes for big folders. Keep CacheReaper open.`)));
+      ui.progressBar(null, "Cleaning"), h("p", null, `Checking and removing ${plural(count, "item")}. This can take a few minutes for big folders.`)));
     box.el.focus({ preventScroll: true });
     await painted();
 
@@ -265,10 +286,9 @@ function run(ctx) {
     try {
       result = await scan.changeFiles(() => call("delete_targets", { targets }));
     } catch (error) {
-      console.error(error);
       stage = "review";
       typed = "";
-      problem = `Could not clean: ${errorText(error)}`;
+      explain(error, "Could not clean");
       box.setDismissible(true);
       renderReview();
       return;
@@ -282,6 +302,8 @@ function run(ctx) {
     const receipt = result.receipt_id
       ? await within(call("history_detail", { receiptId: result.receipt_id }).catch((error) => { console.error(error); return null; }), 4000)
       : null;
+    const paths = removedPaths(targets, result, receipt);
+    gone = ids.filter((_, i) => paths.has(targets[i].path));
     stage = "receipt";
     box.setDismissible(true);
     renderReceipt(result, receipt, targets);
@@ -338,5 +360,10 @@ function run(ctx) {
 
   const input = renderReview();
   if (input) input.focus({ preventScroll: true });
-  return box.closed.then(() => { unsubscribe(); return cleaned; });
+  return box.closed.then(() => {
+    unsubscribe();
+    // Told now, not when it happened: the map marks these blocks when it is seen again.
+    if (gone.length && store.state.payload === evidence) store.set({ gone: new Set([...store.state.gone, ...gone]) }, "gone");
+    return cleaned;
+  });
 }

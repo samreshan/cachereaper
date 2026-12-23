@@ -3,6 +3,7 @@
 import { mixRect, project, reveal as opacityAt, Spring, viewport } from "../core/map-camera.js";
 import { kinds, legendFor, liftOf, MODES, painter } from "../core/map-color.js";
 import { blockAt, blockFor, blocksIn, cacheShares, cachesInside, canOpen, follow, indexFiles, layoutMap, neighbour } from "../core/map-layout.js";
+import { drawReap, planReap } from "../core/map-reap.js";
 import { faceOf, paintMap, pixels, radiusOf, roundRect, writeLabel } from "../core/map-paint.js";
 
 const MODE_KEY = "cachereaper.mapColor";
@@ -38,6 +39,7 @@ export default {
     this.scene = null; // what is settled on screen: { node, layout, bitmap, words }
     this.motion = null; // a zoom or a fade in progress
     this.frame = 0;
+    this.reaping = null; // { plan, frame }: the flash after a clean, over a map that is already up to date
     this.marks = null; // selection and legend highlight, kept so that a hover need not redraw them
     this.stale = true;
     this.hover = null;
@@ -146,6 +148,7 @@ export default {
   update(change) {
     if (change === "scan") { this.sync(); this.toolbar(); }
     else if (change === "progress") this.progress();
+    else if (change === "gone") this.reap();
     else if (change === "selection") { this.paintOver(); this.refreshTip(); }
     else if (change === "theme") { this.buildLegend(); this.repaint(); }
   },
@@ -164,6 +167,7 @@ export default {
     const ready = Boolean(this.payload && this.payload.nodes.length);
     this.map.hidden = !ready;
     this.message.hidden = ready;
+    if (ready) ui.fill(this.message); // he does not sleep behind the map
     if (!ready) {
       this.busy = null;
       if (s.scanning) {
@@ -173,8 +177,8 @@ export default {
         ui.fill(this.message, ui.errorState({ title: "The scan did not finish", message: s.scanError, action: ui.button({ label: "Try again", variant: "primary", onClick: () => scan.start() }) }));
       } else {
         ui.fill(this.message, ui.emptyState({
-          icon: "map", title: "See the whole disk at once", message: "Every folder becomes a block. The bigger the block, the more space it takes.",
-          action: [ui.button({ label: "Map entire disk", variant: "primary", size: "lg", onClick: () => this.scanDisk() }), ui.button({ label: "Home folder only", size: "lg", onClick: () => scan.start({ scope: scan.SCOPES.home(), mode: "whole" }) })],
+          pet: true, title: "See the whole disk at once", message: "Every folder becomes a block. The bigger the block, the more space it takes.",
+          action: [ui.button({ label: "Map entire disk", variant: "brand", size: "lg", onClick: () => this.scanDisk() }), ui.button({ label: "Home folder only", size: "lg", onClick: () => scan.start({ scope: scan.SCOPES.home(), mode: "whole" }) })],
         }));
       }
     }
@@ -192,7 +196,7 @@ export default {
     this.hideTip();
     this.files = indexFiles(payload?.map_files);
     this.kindOf = kinds(nodes);
-    this.shares = cacheShares(nodes);
+    this.shares = cacheShares(nodes, this.ctx.store.state.gone);
     this.held = new Map();
     this.claimed = [];
     nodes.forEach((node, id) => { if (node.r) this.claimed.push(id); });
@@ -371,10 +375,12 @@ export default {
     const { tree, theme, store } = this.ctx;
     const dark = theme.isDark();
     const key = `${this.mode}${dark}${sharp.matches}`;
-    if (this.paintKey !== key || this.paintFor !== this.payload) {
+    const { gone } = store.state;
+    if (this.paintKey !== key || this.paintFor !== this.payload || this.paintGone !== gone) {
       this.paintKey = key;
+      this.paintGone = gone;
       this.paintFor = this.payload;
-      this.paint = painter({ mode: this.mode, dark, nodes: store.state.nodes, kindOf: this.kindOf, tierOf: tree.inheritedTier, shares: this.shares, sharp: sharp.matches });
+      this.paint = painter({ mode: this.mode, dark, nodes: store.state.nodes, kindOf: this.kindOf, tierOf: tree.inheritedTier, isGone: (id) => tree.isGone(id, gone), shares: this.shares, sharp: sharp.matches });
     }
     return this.paint;
   },
@@ -462,7 +468,50 @@ export default {
     this.run();
   },
 
+  /**
+   * Something was cleaned. The map is right at once; if the person is looking at
+   * it, those blocks also flash once on top. New results end that at any moment.
+   */
+  reap() {
+    const { tree, store, theme } = this.ctx;
+    const { nodes, gone } = store.state;
+    const before = this.paint;
+    this.shares = cacheShares(nodes, gone);
+    if (!this.scene && !this.motion) return;
+    this.settle();
+    const { node, layout } = this.scene;
+    const removed = layout.blocks.filter((b) => b.type !== "frame" && tree.isGone(b.node));
+    this.scene = this.picture(node, layout);
+    this.blit();
+    this.buildLegend();
+    this.refreshTip();
+    this.paintOver();
+    if (!this.visible || calm.matches || document.hidden || !before || !removed.length) return;
+    const snap = pixels(this.screen());
+    const plan = planReap(removed.map((block) => ({ ...faceOf(block, snap), fill: before.fill(block) })));
+    const strength = theme.isDark() ? 0.75 : 1;
+    let start = 0;
+    const tick = (now) => {
+      start = start || now;
+      this.blit();
+      const g = this.screen();
+      const more = drawReap(g, plan, now - start, strength);
+      g.globalAlpha = 1;
+      if (more) this.reaping.frame = requestAnimationFrame(tick);
+      else this.reaping = null;
+    };
+    this.reaping = { plan, frame: requestAnimationFrame(tick) };
+  },
+
+  stopReap() {
+    if (!this.reaping) return;
+    cancelAnimationFrame(this.reaping.frame);
+    this.reaping = null;
+    this.blit();
+  },
+
   run() {
+    this.stopReap();
     this.over.classList.add("is-moving");
     this.hideTip();
     cancelAnimationFrame(this.frame);
@@ -507,6 +556,7 @@ export default {
 
   /** End any motion at its destination. */
   settle() {
+    this.stopReap();
     cancelAnimationFrame(this.frame);
     const { motion } = this;
     if (!motion) return;
@@ -1113,6 +1163,7 @@ export default {
     let bytes = 0;
     for (const id of block.type === "rest" ? block.ids : [block.node]) {
       const share = this.shares.get(id);
+      if (this.ctx.tree.isGone(id)) continue;
       bytes += nodes[id].r ? nodes[id].s : share ? share.low + share.medium + share.high : 0;
     }
     return bytes;
@@ -1124,6 +1175,7 @@ export default {
     const { nodes, findingByNode, platform } = store.state;
     const node = nodes[block.node];
     const folder = block.type === "child" || block.type === "frame";
+    const gone = tree.isGone(block.node);
     const percent = (block.value / Math.max(1, tree.sizeOf(this.current))) * 100;
     const nameOf = (id) => (id ? tree.nameOf(id) : this.rootName());
     const above = tree.ancestry(block.node).slice(0, folder && block.node ? -1 : undefined).map(nameOf);
@@ -1136,7 +1188,7 @@ export default {
       changed: block.type === "file" ? `Changed ${this.ago(block.file.m)}` : folder && node.m ? `Changed ${this.ago(node.m)}` : "",
       // Straight in the scanned folder, the line above has already said so.
       where: above.length < 2 ? "" : (above.length > 5 ? [above[0], "…", ...above.slice(-3)] : above).join(" › "),
-      claimed: tree.claimedAncestor(block.node),
+      claimed: gone ? null : tree.claimedAncestor(block.node),
       note: "",
       actions: [],
     };
@@ -1154,6 +1206,8 @@ export default {
       out.note = `${back.lead}${back.text}`;
       const blocked = selection.blockedReason(out.claimed);
       if (blocked) out.actions.push(blocked);
+    } else if (gone) {
+      out.note = "Already cleaned. The next scan takes it off this map.";
     } else if (block.type === "rest") {
       const bytes = this.knownIn(block);
       if (bytes) out.note = `${human(bytes)} of this is known caches. Open the folder to choose them.`;

@@ -22,7 +22,7 @@ const ALLOWED = {
   "flows/clean.js": [" laid to rest"],
   "flows/onboarding.js": ["ghosts"],
 };
-const SKIP = /^(core\/(reaper|brand|demo|stub|map-\w+)|views\/map)\.js$/; // no words for people, invented file names, or the map's own tests
+const SKIP = /^core\/(reaper|brand|demo|stub)\.js$/; // no words for people, or invented file names
 /** Text a person could read: string and template literals, without code in ${}. */
 function phrases(source) {
   const out = [];
@@ -56,6 +56,11 @@ for (const name of files.filter((file) => file.endsWith(".css") && file !== "css
 ok(users.sort().join("|") === [...ALLOWED_RED].sort().join("|"), `brand red is used only where the brief allows it: ${users}`);
 for (const name of files.filter((file) => file.endsWith(".js"))) ok(!/--brand|#d81a1c|#cf1b1d|#ff5a52/i.test(read(name)), `${name} does not draw with brand red`);
 ok(!/variant: "brand"/.test(read("flows/clean.js")) && !/variant: "brand"/.test(read("core/ui.js")), "a sheet that deletes, and every question, has no brand red button");
+
+// The flash after a clean uses bone and the colours the map already had.
+const colours = files.filter((name) => /^(core\/map-[\w-]+|views\/map)\.js$/.test(name)).flatMap((name) => (read(name).match(/#[0-9a-f]{6}\b/gi) || []).map((hex) => [name, hex.toLowerCase()]));
+ok(colours.length > 40 && colours.every(([, hex]) => !["#ea1d1f", "#fe2d28", "#d81a1c", "#c4171a", "#e8282a", "#cf1b1d", "#ff5a52"].includes(hex)), "none of the map's colours is the reaper's or the brand's red");
+ok(!/core\/reaper\.js/.test(read("views/map.js") + read("core/map-reap.js")), "and his own red pixels never fall on it");
 
 const tokens = read("css/tokens.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const block = (selector) => Object.fromEntries([...tokens.slice(tokens.indexOf(selector)).match(/\{([^}]*)\}/)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [key, value]));

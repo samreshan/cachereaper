@@ -171,9 +171,10 @@ export function layoutMap({ nodes, files, root, width, height, inset = 0 }) {
 
 /**
  * How much of each folder known caches take: folder id -> { low, medium, high }
- * in bytes. A folder that is itself a cache has no entry.
+ * in bytes. A folder that is itself a cache has no entry. `gone` holds caches that
+ * were cleaned since the scan and count for nothing.
  */
-export function cacheShares(nodes) {
+export function cacheShares(nodes, gone = new Set()) {
   const shares = new Map();
   const inside = (id) => {
     for (let at = nodes[id].p, hop = 0; at >= 0 && hop < 128; at = nodes[at].p, hop += 1) {
@@ -183,7 +184,7 @@ export function cacheShares(nodes) {
     return false;
   };
   nodes.forEach((node, id) => {
-    if (!node.r || !node.t || id === 0 || inside(id)) return;
+    if (!node.r || !node.t || id === 0 || gone.has(id) || inside(id)) return;
     for (let at = node.p, hop = 0; at >= 0 && hop < 128; at = nodes[at].p, hop += 1) {
       if (!shares.has(at)) shares.set(at, { low: 0, medium: 0, high: 0 });
       shares.get(at)[node.t] += node.s;

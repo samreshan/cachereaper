@@ -1,6 +1,7 @@
 // Disk map tests. Run: node gui/tests/map.test.mjs
 import { Spring, project, reveal, viewport } from "../dist/core/map-camera.js";
 import { ageKey, contrast, inkOn, kinds, liftOf, mix, painter, palette } from "../dist/core/map-color.js";
+import { BONE, boneAt, drawReap, FLASH_MS, planReap, REAP_MS } from "../dist/core/map-reap.js";
 import { faceOf, paintMap, radiusOf } from "../dist/core/map-paint.js";
 import { blockAt, blockFor, blocksIn, cachesInside, cacheShares, canOpen, follow, indexFiles, layoutMap, neighbour } from "../dist/core/map-layout.js";
 
@@ -296,6 +297,39 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
   paintMap(silent, { layout, paint, text: () => ({ name: "", size: "" }) });
   ok(silent.calls.words.length === 0, "a map can be drawn without words");
   ok(radiusOf({ x: 0, y: 0, w: 10, h: 10 }, 12, layout).join() === "12,0,0,0" && radiusOf({ x: 0, y: 0, w: 1000, h: 700 }, 12, layout).join() === "12,12,12,12", "only the outside is rounded");
+}
+
+// --- just cleaned ----------------------------------------------------------------------
+{
+  const kindOf = kinds(nodes);
+  const tierOf = (id) => { for (let i = id; i >= 0; i = nodes[i].p) if (nodes[i].t) return nodes[i].t; return null; };
+  const one = named(nodes, "one");
+  const isGone = (id) => id === one || nodes[id].p === one;
+  for (const dark of [false, true]) for (const mode of ["safe", "kind", "age"]) {
+    const paint = painter({ mode, dark, nodes, kindOf, tierOf, isGone, shares: cacheShares(nodes, new Set([one])) });
+    const block = { type: "child", node: one, value: 490, top: { rank: 0 } };
+    ok(paint.fill(block) === palette(dark).neutral && paint.key(block) === null, `${dark ? "dark" : "light"} ${mode}: a cleaned block is plain grey`);
+    ok(paint.fill({ ...block, node: named(nodes, "inner") }) === palette(dark).neutral, "and so is everything that was in it");
+    if (mode === "safe") ok(paint.fill({ ...block, node: named(nodes, "two") }) === palette(dark).low, "its neighbour keeps its colour");
+  }
+  ok(cacheShares(nodes, new Set([one])).get(named(nodes, "Caches")).low === 300, "a cleaned cache no longer counts as cleanable");
+
+  const drawn = (plan, ms, strength) => {
+    const rects = [];
+    const g = { globalAlpha: 1, fillStyle: "", fillRect(...r) { rects.push([...r, this.fillStyle, this.globalAlpha]); } };
+    return { more: drawReap(g, plan, ms, strength), bone: rects.filter((r) => r[4] === BONE), chips: rects.filter((r) => r[4] !== BONE), alpha: g.globalAlpha };
+  };
+  const tiles = [{ x: 0, y: 0, w: 200, h: 100, fill: "#79c893" }, { x: 210, y: 0, w: 60, h: 60, fill: "#efb95c" }, { x: 300, y: 0, w: 6, h: 6, fill: "#79c893" }];
+  const plan = planReap(tiles);
+  ok(BONE === "#fef9e2" && drawn(plan, 0).bone.length === 3 && drawn(plan, 0).bone.every((r) => r[5] === 1), "every cleaned tile flashes bone");
+  ok(drawn(plan, 0, 0.75).bone[0][5] === 0.75 && drawn(plan, 0).alpha === 1, "softer in the dark theme");
+  const steps = Array.from({ length: 200 }, (_, i) => boneAt((i * REAP_MS) / 200));
+  ok(steps.every((value, i) => !i || value <= steps[i - 1]) && steps[0] === 1 && steps[199] === 0, "once: it only ever fades");
+  ok(!drawn(plan, REAP_MS).more && !drawn(plan, REAP_MS).bone.length && !drawn(plan, REAP_MS).chips.length && REAP_MS < 1500, "and ends with nothing drawn over the map");
+  ok(plan.chips.length >= 6 && plan.chips.length <= 24 && !plan.chips.some((chip) => chip.x >= 300), "a few pixels fall, none from a tile of their own size");
+  ok(plan.chips.every((chip) => tiles.some((t) => t.fill === chip.fill && chip.x >= t.x && chip.y >= t.y && chip.x + 4 <= t.x + t.w && chip.y + 4 <= t.y + t.h)), "each in the colour of the tile it leaves");
+  ok(!drawn(plan, FLASH_MS - 1).chips.length && drawn(plan, FLASH_MS + 400).chips.length > 0 && drawn(plan, FLASH_MS + 400).chips.every((r) => (r[1] % 4) === 0), "after the flash, in whole steps");
+  ok(planReap(Array.from({ length: 5000 }, (_, i) => ({ x: i, y: 0, w: 40, h: 40, fill: "#79c893" }))).chips.length === 24, "never more than two dozen");
 }
 
 // --- size -----------------------------------------------------------------------------

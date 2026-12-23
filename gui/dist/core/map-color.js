@@ -127,10 +127,12 @@ export function ageKey(mtime, now) {
  * Colour key of every block: a palette name, or null for plain.
  * `tierOf(node)` is the risk tier of a folder or whatever claimed it. `sharp`
  * draws every line in the full base colour, for people who ask for more contrast.
+ * `isGone(node)` is true for what was cleaned since the scan: plain grey in every mode.
  */
-export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(), now = Date.now() / 1000, sharp = false }) {
+export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(), now = Date.now() / 1000, sharp = false, isGone = () => false }) {
   const colors = palette(dark);
   const key = (block) => {
+    if (isGone(block.node)) return null;
     if (mode === "safe") return tierOf(block.node);
     if (mode === "kind") return block.type === "file" ? kindOf.ofFile(block.file) : kindOf.ofNode(block.node);
     return block.type === "frame" ? null : ageKey(block.type === "file" ? block.file.m : nodes[block.node].m, now);
@@ -139,10 +141,10 @@ export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(),
   const cached = (name, make) => { if (!fills.has(name)) fills.set(name, make()); return fills.get(name); };
   /** Caches inside a plain folder: [tier, share of the block]. */
   const levels = (block) => {
-    if (mode !== "safe" || (block.type !== "child" && block.type !== "rest") || tierOf(block.node)) return null;
+    if (mode !== "safe" || (block.type !== "child" && block.type !== "rest") || isGone(block.node) || tierOf(block.node)) return null;
     const sum = { low: 0, medium: 0, high: 0 };
     for (const id of block.type === "rest" ? block.ids : [block.node]) {
-      const own = nodes[id].r && nodes[id].t ? { [nodes[id].t]: nodes[id].s } : shares.get(id);
+      const own = isGone(id) ? null : nodes[id].r && nodes[id].t ? { [nodes[id].t]: nodes[id].s } : shares.get(id);
       if (own) for (const tier of Object.keys(own)) sum[tier] += own[tier];
     }
     const parts = Object.entries(sum).filter(([, bytes]) => bytes / block.value > 0.01).map(([tier, bytes]) => [tier, bytes / block.value]);

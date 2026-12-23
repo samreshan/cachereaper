@@ -2,7 +2,7 @@
 // marks can_clean:false can never be chosen.
 import { referenceRootFor } from "../profiles.js";
 import { store } from "./store.js";
-import { claimedAncestor, nameOf, parentOf, pathOf, ruleOf, selectedAncestor, sizeOf } from "./tree.js";
+import { claimedAncestor, isGone, nameOf, parentOf, pathOf, ruleOf, selectedAncestor, sizeOf } from "./tree.js";
 
 const slashes = (path) => String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
 function insideHome(path) {
@@ -12,13 +12,14 @@ function insideHome(path) {
 
 /**
  * Which node a click on `index` would select, or why it cannot be.
- * @returns {{ id: number|null, reason: null|"personal"|"outside"|"guarded"|"reference", root?: string }}
+ * @returns {{ id: number|null, reason: null|"personal"|"gone"|"outside"|"guarded"|"reference", root?: string }}
  */
 export function resolve(index) {
   const { nodes, findingByNode, config } = store.state;
   // Only rule findings, or things inside one, can be chosen, in every scan mode.
   const id = nodes[index] ? claimedAncestor(index) : null;
   if (id === null) return { id: null, reason: "personal" };
+  if (isGone(id)) return { id: null, reason: "gone" };
   // The backend refuses reference folders too, so ask about them first.
   const path = pathOf(id);
   const root = referenceRootFor(path, config?.reference_roots);
@@ -31,6 +32,7 @@ export function resolve(index) {
 export function blockedReason(index) {
   const { reason, root } = resolve(index);
   if (reason === "personal") return "This is not a known cache, so it can only be viewed.";
+  if (reason === "gone") return "Already cleaned. Scan again to update the list.";
   if (reason === "outside") return "Outside your home folder. View only.";
   if (reason === "guarded") return "CacheReaper never removes this one. View only.";
   if (reason === "reference") return `Protected by reference folder ${root}`;

@@ -82,6 +82,7 @@ export function applyPayload(payload, scope) {
     scanError: null,
     stale: false,
     cleaned: false,
+    gone: new Set(),
   }, "scan");
 }
 
@@ -96,12 +97,31 @@ export const SCOPES = {
   profile: (profile) => ({ kind: "profile", root: null, path: profile.root, profileId: profile.id, name: profile.name }),
 };
 
+// Word for word what gui/src-tauri/src/closing.rs answers when it is busy.
+const BUSY = {
+  scan: "Wait for the scan to finish, then try again.",
+  change: "Files are still being cleaned or moved. Try again when that is done.",
+  update: "An update is being installed. Try again after CacheReaper restarts.",
+  closing: "CacheReaper is closing. Open it again to continue.",
+};
+const NOT_INSTALLED = "The update was not installed because ";
+
 /** Why files cannot be cleaned or moved right now, or "" when they can. */
 export function busyReason() {
-  const { scanning, changing, updating } = store.state;
-  if (updating) return "An update is being installed. Try again after CacheReaper restarts.";
-  if (changing) return "Files are still being cleaned or moved. Try again when that is done.";
-  return scanning ? "Wait for the scan to finish, then try again." : "";
+  const { scanning, changing, updating, closing } = store.state;
+  if (closing?.reason === "quit") return BUSY.closing;
+  if (updating) return BUSY.update;
+  if (changing) return BUSY.change;
+  return scanning ? BUSY.scan : "";
+}
+
+/**
+ * The sentence to show when a command was only refused because something else is
+ * running, or "" for a real failure. Nothing broke, so it is never shown as an error.
+ */
+export function refusal(error) {
+  const text = errorText(error);
+  return Object.values(BUSY).includes(text) || text.startsWith(NOT_INSTALLED) ? text : "";
 }
 
 /** Run a command that removes or moves files. One at a time, never during a scan or an update. */
@@ -127,11 +147,12 @@ async function waitForChanges() {
  * @returns {Promise<boolean>} true when new results are on screen
  */
 export async function startScan({ scope = store.state.scope, mode = store.state.scanMode, skipAccess = false } = {}) {
-  if (store.state.scanning) return false;
+  // Once a quit or an update is waiting, nothing new starts. The line on screen says why.
+  if (store.state.scanning || store.state.closing) return false;
   const chosen = normalizeMode(mode);
   if (!skipAccess && !(await preflight({ scope, mode: chosen }))) return false;
   if (store.state.changing) await waitForChanges();
-  if (store.state.scanning) return false;
+  if (store.state.scanning || store.state.closing) return false;
 
   const hadResults = Boolean(store.state.payload);
   const id = newId();
@@ -166,12 +187,14 @@ export async function startScan({ scope = store.state.scope, mode = store.state.
     activeScanId = null;
     const message = errorText(error);
     const cancelled = message.toLowerCase().includes("cancelled");
+    const refused = refusal(error);
     store.set({
       scanning: false,
       progress: null,
-      scanError: hadResults || cancelled ? null : message,
+      scanError: hadResults || cancelled || refused ? null : message,
     }, "scan");
     if (cancelled) toast(hadResults ? "Scan stopped. Your last results are still here." : "Scan stopped.");
+    else if (refused) { if (refused !== BUSY.closing) toast(refused); } // closing: the window is about to go
     else {
       console.error(error);
       if (hadResults) toast(`Could not scan ${scope.name}: ${message}`, { tone: "error" });
@@ -217,5 +240,5 @@ export function setPreflight(fn) {
 }
 
 export const scan = {
-  start: startScan, rescan, cancel: cancelScan, chooseFolder, setPreflight, SCOPES, MODES: MODE_DETAILS, listen: bindEvents, busyReason, changeFiles,
+  start: startScan, rescan, cancel: cancelScan, chooseFolder, setPreflight, SCOPES, MODES: MODE_DETAILS, listen: bindEvents, busyReason, refusal, changeFiles,
 };

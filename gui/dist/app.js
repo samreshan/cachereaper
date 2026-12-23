@@ -1,4 +1,5 @@
 // Boot, routing and keyboard. Views and flows are registered here once.
+import { initClosing } from "./core/closing.js";
 import { call, errorText, inTauri, isDemo, listen } from "./core/ipc.js";
 import { config } from "./core/config.js";
 import { contextMenu, copyText, FILE_MANAGER, pathMenuItems, reveal } from "./core/context.js";
@@ -146,6 +147,7 @@ document.addEventListener("contextmenu", (event) => { if (!isTyping(event.target
 
 async function boot() {
   initTooltips();
+  initClosing();
   const flags = new URLSearchParams(isDemo ? location.search : "");
   const wanted = flags.get("view");
   navigate(VIEWS.has(wanted) ? wanted : "overview");
