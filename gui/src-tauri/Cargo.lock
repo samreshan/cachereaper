@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "cachereaper-core"
-version = "2.1.0"
+version = "3.0.0"
 dependencies = [
  "image",
  "serde",
@@ -227,10 +227,12 @@ dependencies = [
 
 [[package]]
 name = "cachereaper-gui"
-version = "2.1.0"
+version = "3.0.0"
 dependencies = [
  "cachereaper-core",
  "notify",
+ "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "serde",
  "serde_json",

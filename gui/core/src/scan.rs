@@ -242,6 +242,7 @@ struct Shared {
     logical_bytes: AtomicU64,
     dirs: AtomicU64,
     unreadable: AtomicU64,
+    root_path: PathBuf,
     root_volume: VolumeId,
     /// Hard links expose the same file identity through more than one directory
     /// entry. Count its blocks once, as `du` does, instead of once per name.
@@ -447,10 +448,7 @@ fn file_cache_identity(
 }
 
 #[cfg(windows)]
-fn duplicate_hard_link(
-    shared: &Shared,
-    identity: crate::windows_identity::FileIdentity,
-) -> bool {
+fn duplicate_hard_link(shared: &Shared, identity: crate::windows_identity::FileIdentity) -> bool {
     if identity.links <= 1 {
         return false;
     }
@@ -492,6 +490,21 @@ fn leaves_volume(md: &std::fs::Metadata, root: VolumeId) -> bool {
 fn leaves_volume(md: &std::fs::Metadata, _root: VolumeId) -> bool {
     const REPARSE_POINT: u32 = 0x0000_0400;
     md.file_attributes() & REPARSE_POINT != 0
+}
+
+/// Where macOS mounts its writable volume.
+const DATA_VOLUME: &str = "/System/Volumes/Data";
+
+/// Whether descending into `path` would count the writable volume a second time.
+///
+/// `/Users`, `/Applications`, `/Library` and the rest of what you own are
+/// firmlinks into [`DATA_VOLUME`]. Both spellings report the same device id, so
+/// the boundary test above does not separate them, and a scan of `/` walked
+/// everything twice: 322 GB of files on a 228 GB disk. The mount point is
+/// therefore a boundary of its own, unless it, or something inside it, is what
+/// the scan was asked for.
+fn doubles_data_volume(root: &Path, path: &Path) -> bool {
+    path == Path::new(DATA_VOLUME) && !root.starts_with(DATA_VOLUME)
 }
 
 /// Worker count that measured fastest on an APFS SSD: the walk is syscall-bound,
@@ -611,6 +624,7 @@ where
         logical_bytes: AtomicU64::new(0),
         dirs: AtomicU64::new(1),
         unreadable: AtomicU64::new(0),
+        root_path: root.clone(),
         root_volume: volume_of(&root_md),
         #[cfg(any(unix, windows))]
         seen_hard_links: Mutex::new(Default::default()),
@@ -771,6 +785,11 @@ fn worker<F: Fn(u64, u64, u128)>(shared: &Shared, progress: &F, started: Instant
                         if leaves_volume(&md, shared.root_volume) {
                             continue; // never cross a filesystem boundary
                         }
+                        if cfg!(target_os = "macos")
+                            && doubles_data_volume(&shared.root_path, &entry_path)
+                        {
+                            continue; // already walked through its firmlinks
+                        }
                         subdirs
                             .push((entry.file_name().to_string_lossy().into_owned(), entry_path));
                     } else {
@@ -796,11 +815,10 @@ fn worker<F: Fn(u64, u64, u128)>(shared: &Shared, progress: &F, started: Instant
                                 #[cfg(unix)]
                                 let (volume_id, file_id, modified_ns) = file_cache_identity(&md);
                                 #[cfg(windows)]
-                                let (volume_id, file_id, modified_ns) =
-                                    file_cache_identity(
-                                        windows_identity.expect("inventory files have an identity"),
-                                        &md,
-                                    );
+                                let (volume_id, file_id, modified_ns) = file_cache_identity(
+                                    windows_identity.expect("inventory files have an identity"),
+                                    &md,
+                                );
                                 file_records.push(FileRecord {
                                     parent: idx,
                                     name: entry.file_name().to_string_lossy().into_owned(),
@@ -959,6 +977,26 @@ mod tests {
         fs::write(root.join("a/one.bin"), vec![0u8; 4096]).unwrap();
         fs::write(root.join("a/b/two.bin"), vec![0u8; 4096]).unwrap();
         (dir, root)
+    }
+
+    #[test]
+    fn the_data_volume_is_walked_once_unless_it_is_what_was_asked_for() {
+        let data = Path::new("/System/Volumes/Data");
+        let doubled =
+            |root: &str, path: &str| doubles_data_volume(Path::new(root), Path::new(path));
+
+        assert!(doubled("/", "/System/Volumes/Data"));
+        assert!(doubled("/System", "/System/Volumes/Data"));
+        assert!(doubled("/System/Volumes", "/System/Volumes/Data"));
+
+        assert!(!doubled("/", "/Users"), "the firmlink is the copy we keep");
+        assert!(!doubled("/", "/System/Volumes/Preboot"));
+        assert!(!doubled("/", "/System/Volumes/Database"));
+        assert!(!doubles_data_volume(data, data));
+        assert!(!doubled(
+            "/System/Volumes/Data/Users/x",
+            "/System/Volumes/Data/Users/x/Library"
+        ));
     }
 
     #[test]

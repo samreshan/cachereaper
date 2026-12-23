@@ -1,0 +1,19 @@
+/* Update and support card in the sidebar, and release notes. */
+.notice-card { padding: 11px 12px 12px; border-radius: 12px; background: var(--fill); }
+.notice-card strong { display: block; font-weight: 600; letter-spacing: -0.005em; }
+.notice-card p { font-size: var(--text-xs); line-height: 1.35; color: var(--ink-2); }
+.notice-card-actions { display: flex; align-items: center; margin-top: 9px; }
+.notice-card-actions > * + * { margin-left: 4px; }
+.notice-card-actions .btn-sm { padding: 0 9px; }
+.notice-card-actions .btn-primary.is-busy { flex: 1 1 auto; font-variant-numeric: tabular-nums; }
+.notice-link { padding: 2px 0; border: 0; background: transparent; font-size: var(--text-xs); color: var(--ink-2); text-align: left; }
+.notice-link:hover { color: var(--ink); text-decoration: underline; }
+.notice-card-dismiss { display: flex; justify-content: space-between; margin-top: 7px; }
+.update-progress { margin-top: 9px; }
+.sheet .update-progress { margin-top: 18px; }
+.update-notes { line-height: 1.5; overflow-wrap: anywhere; }
+.update-notes h3 { margin: 16px 0 4px; font-size: var(--text-md); font-weight: 600; }
+.update-notes h3:first-child { margin-top: 0; }
+.update-notes p + p, .update-notes ul + p { margin-top: 8px; }
+.update-notes ul { margin: 6px 0 0; padding-left: 18px; }
+.update-notes li + li { margin-top: 4px; }

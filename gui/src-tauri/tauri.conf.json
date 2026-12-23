@@ -1,21 +1,23 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "cachereaper",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "identifier": "io.github.samreshan.cachereaper",
   "build": {
     "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
-        "title": "cachereaper",
-        "width": 1280,
+        "create": false,
+        "title": "CacheReaper",
+        "width": 1240,
         "height": 820,
-        "minWidth": 900,
-        "minHeight": 600
+        "minWidth": 960,
+        "minHeight": 640
       }
     ],
     "security": {
@@ -46,6 +48,7 @@
     "category": "Utility",
     "shortDescription": "Treemap disk visualiser that knows what is safe to delete",
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "signingIdentity": "-"
     }
   }

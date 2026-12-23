@@ -89,17 +89,23 @@ pub fn generate_cleanup_plan(
 
     for insight in insights {
         match insight.kind {
+            InsightKind::CacheArtifact
+                if !insight
+                    .permitted_actions
+                    .contains(&PermittedAction::PurgeCache) =>
+            {
+                excluded.push(format!(
+                    "{}: outside the folders CacheReaper may clean",
+                    insight.id
+                ));
+            }
             InsightKind::CacheArtifact => {
                 let risk_allowed = match policy {
                     PlanPolicy::Safest | PlanPolicy::FastestRecovery => insight.risk == Risk::Low,
                     PlanPolicy::Balanced => insight.risk <= Risk::Medium,
                     PlanPolicy::Maximum => true,
                 };
-                if risk_allowed
-                    && insight
-                        .permitted_actions
-                        .contains(&PermittedAction::PurgeCache)
-                {
+                if risk_allowed {
                     candidates.push(action_for_cache(insight));
                 } else {
                     excluded.push(format!(

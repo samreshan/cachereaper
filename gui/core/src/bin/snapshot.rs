@@ -3,12 +3,19 @@
 //!   snapshot findings ~          # findings only, shaped like `cachereaper scan --json`
 //!   snapshot tree ~ out.json     # the treemap payload
 //!
+//! `tree` is a whole-disk scan put through the same code as the app, so the
+//! frontend sees real ids, folded folders and `map_files`. The output lists what
+//! is on your disk: never leave it in gui/dist for a release build.
+//!
 //! `findings` exists so the Rust rule engine can be diffed directly against the
 //! Python CLI, which is the cross-check the plan asks for. `tree` feeds the
 //! frontend during development without needing the Tauri shell built.
 
 use cachereaper_core::rules::{all_findings, marker_vocabulary};
-use cachereaper_core::{default_threads, human, scan_with_markers};
+use cachereaper_core::{
+    allowed_roots, analyze, build_insights, human, scan_with_options, withhold_uncleanable,
+    CancellationToken, CompactTree, ScanMode, ScanOptions, PROJECT_MARKERS, SCAN_SCHEMA,
+};
 use std::path::PathBuf;
 
 fn main() {
@@ -21,14 +28,19 @@ fn main() {
     let out = args.next();
 
     // Nothing extra to skip: a dev snapshot has no permission record to consult,
-    // and `scan_with_markers` refuses the dialog-raising locations on its own.
-    let tree = match scan_with_markers(
-        &root,
-        default_threads(),
-        marker_vocabulary(),
-        Vec::new(),
-        |_, _| {},
-    ) {
+    // and the scanner refuses the dialog-raising locations on its own.
+    let mut markers = marker_vocabulary();
+    markers.extend(PROJECT_MARKERS.iter().map(|marker| marker.to_string()));
+    let scan_mode = match mode.as_str() {
+        "tree" => ScanMode::Whole,
+        _ => ScanMode::Cache,
+    };
+    let options = ScanOptions {
+        markers,
+        mode: scan_mode,
+        ..ScanOptions::default()
+    };
+    let tree = match scan_with_options(&root, options) {
         Ok(t) => t,
         Err(err) => {
             eprintln!("scan failed: {err}");
@@ -54,32 +66,17 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&rows).unwrap());
         }
         "tree" => {
-            // Compact keys: this payload is large and mostly repeated field names.
-            let rule_of: std::collections::HashMap<u32, &cachereaper_core::Finding> =
-                findings.iter().map(|f| (f.node, f)).collect();
-            let nodes: Vec<_> = tree
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(idx, n)| {
-                    let hit = rule_of.get(&(idx as u32));
-                    serde_json::json!({
-                        "n": n.name,
-                        "p": if n.parent == cachereaper_core::NONE { -1i64 } else { n.parent as i64 },
-                        "c": n.children,
-                        "s": n.total_size,
-                        "o": n.own_size,
-                        "f": n.total_files,
-                        "m": n.newest_mtime,
-                        "u": n.unreadable,
-                        "t": hit.map(|h| h.tier.clone()),
-                        "r": hit.map(|h| h.rule_id.clone()),
-                        "g": hit.map(|h| h.regen.clone()),
-                        "x": n.state,
-                    })
-                })
-                .collect();
+            let analysis = analyze(&tree, scan_mode, &CancellationToken::new());
+            let compact = CompactTree::new(&tree, findings);
+            let nodes = compact.nodes();
+            let findings =
+                compact.finding_payload(&allowed_roots(std::slice::from_ref(&tree.root_path)), &[]);
+            let mut insights = build_insights(compact.findings(), &analysis);
+            withhold_uncleanable(&mut insights, &findings);
             let doc = serde_json::json!({
+                "schema": SCAN_SCHEMA,
+                "scan_id": "snapshot",
+                "mode": scan_mode,
                 "root_path": tree.root_path.to_string_lossy(),
                 "home_path": cachereaper_core::guard::home().to_string_lossy(),
                 "stats": {
@@ -98,27 +95,21 @@ fn main() {
                     "volume_capacity": null,
                     "volume_free": null,
                 },
-                "findings": findings.iter().map(|finding| serde_json::json!({
-                    "node_id": finding.node,
-                    "rule_id": finding.rule_id,
-                    "tier": finding.tier,
-                    "label": finding.label,
-                    "regen": finding.regen,
-                    "warning": finding.warn,
-                    "source": finding.source,
-                    "reclaimable_size": finding.size,
-                    "path": finding.path.to_string_lossy(),
-                })).collect::<Vec<_>>(),
-                "nodes": nodes,
+                "findings": &findings,
+                "analysis": analysis,
+                "insights": insights,
+                "map_files": compact.map_files(),
+                "nodes": &nodes,
             });
             let text = serde_json::to_string(&doc).unwrap();
             match out {
                 Some(path) => {
                     std::fs::write(&path, &text).expect("write snapshot");
                     eprintln!(
-                        "wrote {} ({}) — {} nodes, {} findings, total {}",
+                        "wrote {} ({}) — {} of {} nodes, {} findings, total {}",
                         path,
                         human(text.len() as u64),
+                        nodes.len(),
                         tree.nodes.len(),
                         findings.len(),
                         human(tree.stats.bytes)

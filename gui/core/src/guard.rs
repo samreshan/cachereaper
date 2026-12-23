@@ -189,6 +189,27 @@ pub fn validate_for_delete_in(
     allowed_roots: &[PathBuf],
     at: &Locations,
 ) -> String {
+    let why = validate_location_in(target, allowed_roots, at);
+    if !why.is_empty() {
+        return why;
+    }
+    if let Some(rule) = crate::proven::rule(&target.rule_id) {
+        let why = crate::proven::prove(&rule.id, &target.path, at);
+        if !why.is_empty() {
+            return format!("no longer proven: {why}");
+        }
+    }
+    String::new()
+}
+
+/// Everything in `validate_for_delete` except re-running a proven rule's proof,
+/// which may walk the folder or call git. Good for describing a finding whose
+/// proof held a moment ago; never enough on its own to delete one.
+pub(crate) fn validate_location_in(
+    target: &Target,
+    allowed_roots: &[PathBuf],
+    at: &Locations,
+) -> String {
     let p = &target.path;
     if !p.is_absolute() {
         return "not absolute".to_string();
@@ -214,14 +235,8 @@ pub fn validate_for_delete_in(
         Ok(md) if md.file_type().is_symlink() => return "symlink".to_string(),
         Ok(_) => {}
     }
-    if let Some(rule) = proven {
-        if rule.system {
-            return SYSTEM_RULE_REFUSAL.to_string();
-        }
-        let why = crate::proven::prove(&rule.id, p, at);
-        if !why.is_empty() {
-            return format!("no longer proven: {why}");
-        }
+    if proven.is_some_and(|rule| rule.system) {
+        return SYSTEM_RULE_REFUSAL.to_string();
     }
     String::new()
 }

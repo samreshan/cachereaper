@@ -1,0 +1,343 @@
+// Review, test run, clean, receipt. One sheet that changes content in place.
+//
+// Rules kept from 2.1: high risk and unclassified items need a typed phrase,
+// the phrase and the targets are worked out again at the moment of the click,
+// `delete_targets` gets exactly { targets }, every skipped item is shown with
+// its reason, and the same place is scanned again afterwards.
+import { errorText } from "../core/ipc.js";
+
+const TIER_ORDER = ["high", "medium", "low"];
+const PATHS_PER_PAGE = 100;
+
+const NO_WAY_BACK = /^(cannot|can't|can not)\b/i;
+const NOT_NEEDED = /^n\/a\b[\s:-]*(.*)$/i;
+const sentence = (text) => { const value = String(text || "").trim(); return value ? value.charAt(0).toUpperCase() + value.slice(1) : ""; };
+
+/** True when the rule itself says the content does not come back. */
+export const isFinal = (regen, tier) => {
+  const text = String(regen || "").trim();
+  return NO_WAY_BACK.test(text) || (tier !== "low" && NOT_NEEDED.test(text));
+};
+
+/**
+ * One line on how to get something back, as { lead, text }. Rules write a
+ * command, a phrase, "cannot be ..." or "n/a", sometimes with a reason after it.
+ */
+export function howBack(regen, tier) {
+  const text = String(regen || "").trim();
+  if (!text) return { lead: "", text: "No steps are recorded for getting this back" };
+  const none = NOT_NEEDED.exec(text);
+  if (none) return { lead: "", text: sentence(none[1]) || (tier === "low" ? "Nothing needs it back" : "Cannot be brought back") };
+  if (NO_WAY_BACK.test(text)) return { lead: "", text: sentence(text) };
+  return { lead: "To get it back: ", text };
+}
+
+/** Backend lines read "path: why". Paths can contain ": ", so match known ones. */
+export function splitSkipped(line, targets) {
+  const text = String(line);
+  let best = null;
+  for (const target of targets) {
+    if (text.startsWith(`${target.path}: `) && (!best || target.path.length > best.length)) best = target.path;
+  }
+  return best ? { path: best, reason: text.slice(best.length + 2) } : { path: "", reason: text };
+}
+
+const painted = () => new Promise((resolve) => {
+  setTimeout(resolve, 120); // a hidden window never gets a frame
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+});
+const within = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+
+let isOpen = false;
+
+/**
+ * Review the current selection and clean it.
+ * Resolves when the sheet closes: true when something was removed. The rescan
+ * starts by itself as soon as cleaning ends.
+ */
+export async function openClean(ctx) {
+  const { store, selection, ui } = ctx;
+  if (isOpen) return false;
+  if (store.state.scanning) {
+    ui.toast("Wait for the scan to finish, then clean.");
+    return false;
+  }
+  if (!selection.stats().count) return false;
+  isOpen = true;
+  try {
+    return await run(ctx);
+  } finally {
+    isOpen = false;
+  }
+}
+
+function run(ctx) {
+  const { store, selection, ui, icon, call, human, format, tree, groups, scan } = ctx;
+  const { h, fill } = ui;
+  const { plural } = format;
+  const evidence = store.state.payload; // the scan these node ids belong to
+  const expanded = new Set();
+  let stage = "review";
+  let cleaned = false;
+  let trial = null; // last test run
+  let typed = "";
+  let problem = "";
+
+  const pinned = h("div", { class: "clean-pinned" });
+  const box = ui.sheet({ title: " ", subtitle: " ", width: 600, class: "clean-sheet", content: [], actions: [] });
+  box.el.insertBefore(pinned, box.footer);
+  const heading = box.el.querySelector(".sheet-header h2");
+  const note = box.el.querySelector(".sheet-header p");
+  const head = (title, text) => { heading.textContent = title; note.textContent = text || ""; note.hidden = !text; };
+
+  // A new scan makes every node id here meaningless, so the review cannot stay.
+  const unsubscribe = store.subscribe((change) => {
+    if (stage === "review" && change === "scan" && (store.state.scanning || store.state.payload !== evidence)) box.close();
+  });
+
+  // ---- review -------------------------------------------------------------
+
+  function collect() {
+    const sections = new Map([["none", new Map()], ...TIER_ORDER.map((tier) => [tier, new Map()])]);
+    for (const id of selection.ids()) {
+      const node = store.state.nodes[id];
+      const finding = store.state.findingByNode.get(id);
+      const ruleId = tree.ruleOf(id);
+      const section = sections.get(!ruleId ? "none" : TIER_ORDER.includes(node.t) ? node.t : "high");
+      const key = ruleId || `node-${id}`;
+      let rule = section.get(key);
+      if (!rule) {
+        rule = {
+          key, ruleId, tier: node.t, bytes: 0, items: [],
+          title: ruleId ? groups.ruleTitle(ruleId, finding?.label) : tree.nameOf(id), path: tree.pathOf(id),
+          regen: finding?.regen || node.g || "", warning: finding?.warning || "",
+        };
+        section.set(key, rule);
+      }
+      const bytes = tree.sizeOf(id);
+      rule.bytes += bytes;
+      rule.items.push({ id, bytes, path: tree.pathOf(id) });
+    }
+    return [...sections].map(([id, rules]) => {
+      const rows = [...rules.values()].sort((a, b) => b.bytes - a.bytes);
+      for (const row of rows) row.items.sort((a, b) => b.bytes - a.bytes);
+      return { id, rows, bytes: rows.reduce((sum, row) => sum + row.bytes, 0), count: rows.reduce((sum, row) => sum + row.items.length, 0) };
+    }).filter((section) => section.rows.length);
+  }
+
+  function keep(ids) {
+    selection.setMany(ids, false);
+    if (!selection.stats().count) { box.close(); return; }
+    trial = null;
+    renderReview();
+  }
+
+  const exact = (bytes) => `${format.count(bytes)} bytes`;
+  const keepButton = (label, ids) => ui.button({ icon: "minus-circle", variant: "plain", size: "sm", tip: "Keep this", ariaLabel: `Keep ${label}`, class: "clean-keep", onClick: () => keep(ids) });
+
+  function pathRows(items) {
+    const host = h("div", { class: "clean-paths" });
+    let shown = 0;
+    const more = ui.button({ label: "Show more", variant: "plain", size: "sm", onClick: () => page() });
+    function page() {
+      const next = items.slice(shown, shown + PATHS_PER_PAGE);
+      shown += next.length;
+      more.remove();
+      host.append(...next.map((item) => h("div", { class: "clean-path", oncontextmenu: (event) => ctx.contextMenu(event, { path: item.path }) },
+        ui.pathText(item.path), h("span", { class: "clean-bytes tabular" }, exact(item.bytes)), keepButton(format.baseName(item.path), [item.id]))));
+      if (shown < items.length) { more.setLabel(`Show more (${format.count(items.length - shown)} left)`); host.append(more); }
+    }
+    page();
+    return host;
+  }
+
+  function ruleRow(rule) {
+    const holder = h("div", { class: "clean-rule" });
+    const back = howBack(rule.regen, rule.tier);
+    const open = expanded.has(rule.key);
+    const toggle = h("button", {
+      type: "button", class: "clean-rule-head", "aria-expanded": String(open),
+      onclick: () => {
+        const on = !expanded.has(rule.key);
+        if (on) expanded.add(rule.key); else expanded.delete(rule.key);
+        toggle.setAttribute("aria-expanded", String(on));
+        if (on) holder.append(pathRows(rule.items));
+        else holder.querySelector(".clean-paths")?.remove();
+      },
+    },
+    icon("chevron-right", 12),
+    h("span", { class: "clean-rule-text" },
+      h("span", { class: "clean-rule-title" }, rule.ruleId ? rule.title : ui.pathText(rule.path), rule.items.length > 1 && h("span", { class: "clean-rule-count" }, plural(rule.items.length, "item"))),
+      h("span", { class: "clean-rule-back" }, rule.ruleId ? [back.lead, back.text] : "No known way to get it back")),
+    h("span", { class: "clean-rule-size tabular", dataset: { tip: exact(rule.bytes) } }, human(rule.bytes)));
+    holder.append(h("div", { class: "clean-rule-line" }, toggle, keepButton(rule.title, rule.items.map((item) => item.id))));
+    if (rule.warning) holder.append(h("p", { class: ["clean-warning", `clean-warning-${rule.tier}`] }, icon("warning", 14), h("span", null, sentence(rule.warning))));
+    if (open) holder.append(pathRows(rule.items));
+    return holder;
+  }
+
+  function sectionBlock(section) {
+    const info = groups.TIERS[section.id];
+    // Emptying the Trash is medium risk, but "you can get it back" is not true of it.
+    const final = section.id === "medium" && section.rows.some((rule) => isFinal(rule.regen, rule.tier));
+    return h("section", { class: "clean-section" },
+      h("div", { class: "clean-section-head" },
+        info ? ui.tierBadge(section.id) : ui.chip("Not recognized", "warning"),
+        h("span", { class: "clean-section-hint" }, final ? "Read the notes. Some of this does not come back." : info ? info.hint : ""),
+        h("span", { class: "clean-section-size tabular" }, human(section.bytes))),
+      !info && ui.notice({
+        tone: "warning",
+        text: `${plural(section.count, "item")} did not match any rule. CacheReaper cannot tell you how to get ${section.count === 1 ? "it" : "them"} back, and ${section.count === 1 ? "it may not be a cache" : "they may not be caches"} at all.`,
+      }),
+      h("div", { class: "clean-rules" }, section.rows.map(ruleRow)));
+  }
+
+  const skippedList = (rows) => h("div", { class: "clean-skipped" }, rows.map((row) => h("div", { class: "clean-skipped-row" },
+    row.path && ui.pathText(row.path), h("span", null, sentence(row.reason) || "No reason given"))));
+
+  let confirmButton = null;
+  let trialButton = null;
+
+  function renderReview() {
+    const { bytes, count, high, unclassified } = selection.stats();
+    const phrase = selection.requiredPhrase();
+    const scroll = box.body.scrollTop;
+    head(`Clean ${human(bytes)}?`, `${plural(count, "item")}, ${exact(bytes)}. Deleted for good, not moved to the Trash.`);
+
+    fill(box.body,
+      trial?.skipped.length > 0 && h("section", { class: "clean-section" },
+        h("div", { class: "clean-section-head" }, h("strong", null, "Would be skipped")), skippedList(trial.skipped)),
+      collect().map(sectionBlock));
+    box.body.scrollTop = scroll;
+
+    confirmButton = ui.button({ label: `Clean ${human(bytes)}`, variant: phrase ? "danger" : "primary", disabled: Boolean(phrase) && typed !== phrase, onClick: clean });
+    trialButton = ui.button({ label: "Test without deleting", variant: "plain", class: "clean-trial", tip: "Checks every item the way cleaning does, and removes nothing.", onClick: test });
+
+    const reasons = [high && `${plural(high, "item")} to review`, unclassified && `${plural(unclassified, "item")} not matched by any rule`].filter(Boolean).join(", ");
+    const input = phrase && ui.textField({
+      value: typed, label: `Type ${phrase} to confirm`,
+      onInput: (value) => { typed = value; confirmButton.disabled = value !== phrase; },
+      onEnter: () => { if (!confirmButton.disabled) clean(); },
+    });
+    fill(pinned,
+      problem && ui.notice({ tone: "error", text: problem }),
+      trial && ui.notice({
+        tone: trial.skipped.length ? "warning" : "info",
+        text: `Test done. ${plural(trial.removed, "item")}, ${human(trial.freed)}, can be cleaned${trial.skipped.length ? ` and ${format.count(trial.skipped.length)} would be skipped` : ""}. Nothing was deleted.`,
+      }),
+      phrase && h("div", { class: "clean-phrase" }, h("p", null, `This includes ${reasons}. To confirm, type `, h("strong", null, phrase)), input));
+    pinned.hidden = !pinned.childNodes.length;
+    fill(box.footer, trialButton, ui.button({ label: "Cancel", onClick: () => box.close() }), confirmButton);
+    box.footer.hidden = false;
+    return input;
+  }
+
+  const current = () => !store.state.scanning && store.state.payload === evidence;
+
+  async function test() {
+    if (stage !== "review" || !current()) return;
+    const targets = selection.targets();
+    problem = "";
+    stage = "testing";
+    box.setDismissible(false);
+    for (const node of box.el.querySelectorAll("button, input")) node.disabled = true;
+    trialButton.setBusy(true, "Testing");
+    try {
+      const result = await call("delete_targets", { targets, dryRun: true });
+      trial = { freed: result.freed, removed: result.removed, skipped: (result.skipped || []).map((line) => splitSkipped(line, targets)) };
+    } catch (error) {
+      console.error(error);
+      problem = `Could not run the test: ${errorText(error)}`;
+    }
+    stage = "review";
+    box.setDismissible(true);
+    const input = renderReview();
+    if (trial?.skipped.length) box.body.scrollTop = 0;
+    (input || box.el).focus({ preventScroll: true });
+  }
+
+  // ---- clean --------------------------------------------------------------
+
+  async function clean() {
+    if (stage !== "review" || !current()) return;
+    // Decided again from the live selection, not from what the sheet drew.
+    const phrase = selection.requiredPhrase();
+    if (phrase && typed !== phrase) return;
+    const targets = selection.targets();
+    if (!targets.length) return;
+    const { bytes, count } = selection.stats();
+
+    stage = "cleaning";
+    problem = "";
+    box.setDismissible(false);
+    head(`Cleaning ${human(bytes)}`, "");
+    pinned.hidden = true;
+    box.footer.hidden = true;
+    fill(box.body, h("div", { class: "clean-working clean-fade", role: "status" },
+      ui.progressBar(null, "Cleaning"), h("p", null, `Checking and removing ${plural(count, "item")}. This can take a few minutes for big folders. Keep CacheReaper open.`)));
+    box.el.focus({ preventScroll: true });
+    await painted();
+
+    let result;
+    try {
+      result = await call("delete_targets", { targets });
+    } catch (error) {
+      console.error(error);
+      stage = "review";
+      typed = "";
+      problem = `Could not clean: ${errorText(error)}`;
+      box.setDismissible(true);
+      renderReview();
+      return;
+    }
+    cleaned = result.removed > 0;
+    const receipt = result.receipt_id
+      ? await within(call("history_detail", { receiptId: result.receipt_id }).catch((error) => { console.error(error); return null; }), 4000)
+      : null;
+    stage = "receipt";
+    box.setDismissible(true);
+    renderReceipt(result, receipt, targets);
+    scan.rescan(); // reports its own failures
+  }
+
+  // ---- receipt ------------------------------------------------------------
+
+  function renderReceipt(result, receipt, targets) {
+    const lines = (result.skipped || []).map((line) => splitSkipped(line, targets));
+    // The receipt also names items that were already gone, which the result leaves out.
+    const seen = new Set(lines.map((row) => row.path).filter(Boolean));
+    for (const item of receipt?.items || []) {
+      if (item.status === "skipped" && !seen.has(item.path)) lines.push({ path: item.path, reason: item.reason });
+    }
+    const items = lines.filter((row) => row.path).length;
+    const change = receipt?.summary?.signed_free_space_change;
+    const measured = change !== null && change !== undefined;
+    const freeAfter = receipt?.summary?.free_after;
+    const fact = (label, value, hint) => h("div", { class: "clean-fact" }, h("dt", null, label, hint && h("small", null, hint)), h("dd", { class: "tabular" }, value));
+
+    head(cleaned ? `${human(result.freed)} cleaned` : "Nothing was cleaned",
+      cleaned ? (lines.length ? `${items ? plural(items, "item") : "Something"} ${items > 1 ? "were" : "was"} left alone.` : "Everything you chose was removed.") : "Your files are as they were.");
+    fill(box.body, h("div", { class: "clean-fade" },
+      result.audit_error && ui.notice({ tone: "error", text: `The receipt is not complete, so cleaning stopped: ${result.audit_error}` }),
+      (cleaned || items > 0) && h("dl", { class: "clean-facts" },
+        fact("Removed", plural(result.removed, "item")),
+        items > 0 && fact("Skipped", plural(items, "item")),
+        cleaned && fact("Estimated size", human(result.freed), "From the scan"),
+        cleaned && fact("Free space change", measured ? format.signed(change) : "Not measured", "Measured on the disk"),
+        cleaned && freeAfter !== null && freeAfter !== undefined && fact("Free now", human(freeAfter))),
+      cleaned && measured && Math.abs(change - result.freed) > Math.max(result.freed * 0.1, 50 * 1024 ** 2)
+        && h("p", { class: "clean-explain" }, "The two can differ. Snapshots and shared files hold on to space for a while, and other apps write to the disk too."),
+      lines.length > 0 && h("section", { class: "clean-section" }, h("div", { class: "clean-section-head" }, h("strong", null, items ? "Left alone" : "What happened")), skippedList(lines))));
+    box.body.scrollTop = 0;
+    pinned.hidden = true;
+    const done = ui.button({ label: "Done", variant: "primary", onClick: () => box.close() });
+    fill(box.footer,
+      result.receipt_id && ui.button({ label: "View in History", onClick: () => { box.close(); ctx.navigate("history", { receiptId: result.receipt_id }); } }), done);
+    box.footer.hidden = false;
+    done.focus({ preventScroll: true });
+  }
+
+  const input = renderReview();
+  if (input) input.focus({ preventScroll: true });
+  return box.closed.then(() => { unsubscribe(); return cleaned; });
+}

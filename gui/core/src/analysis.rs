@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{CancellationToken, FileRecord, HashCache, ScanMode, Tree};
 
-pub const MAX_FILE_INSIGHTS: usize = 100;
+/// Per list. Each entry is a few hundred bytes, and becomes one insight of about
+/// a kilobyte, so both lists together stay near a megabyte.
+pub const MAX_FILE_INSIGHTS: usize = 500;
 pub const MAX_DUPLICATE_GROUPS: usize = 100;
 pub const OLD_FILE_DAYS: i64 = 90;
 pub const OLD_FILE_MIN_BYTES: u64 = 10 * 1024 * 1024;
@@ -454,6 +456,29 @@ mod tests {
         assert!(summary.duplicate_groups.is_empty());
         assert!(!summary.content_analysis_complete);
         assert_eq!(summary.categories[0].category, "Images");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn the_largest_file_list_is_bounded() {
+        let root = fixture();
+        let many = root.join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        for index in 0..MAX_FILE_INSIGHTS + 5 {
+            std::fs::write(many.join(index.to_string()), b"x").unwrap();
+        }
+        let tree = scan_with_options(
+            &root,
+            ScanOptions {
+                mode: ScanMode::Whole,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap();
+        let summary = analyze(&tree, ScanMode::Whole, &CancellationToken::new());
+        assert_eq!(MAX_FILE_INSIGHTS, 500);
+        assert_eq!(summary.largest_files.len(), 500);
+        assert!(summary.inventory_files > 500);
         std::fs::remove_dir_all(root).ok();
     }
 

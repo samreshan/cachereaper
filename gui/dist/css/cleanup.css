@@ -1,0 +1,51 @@
+/* cleanup: App Caches, Developer Junk, System Junk. Every rule has a .cleanup- prefix. */
+.cleanup-summary { display: flex; align-items: flex-end; margin-bottom: var(--s6); }
+.cleanup-summary[hidden], .cleanup-controls[hidden], .cleanup-list[hidden] { display: none; }
+.cleanup-figure { flex: none; min-width: 172px; margin-right: var(--s8); }
+.cleanup-total { display: block; font: 600 40px / 1 var(--font-display); letter-spacing: -0.028em; font-variant-numeric: tabular-nums; }
+.cleanup-count { display: block; margin-top: 6px; color: var(--ink-2); }
+.cleanup-meter { flex: 1 1 auto; min-width: 0; }
+.cleanup-legend { display: flex; flex-wrap: wrap; align-items: center; min-height: 24px; margin-top: 6px; }
+.cleanup-unread { margin: 0 -10px 0 auto; font-weight: 400; }
+
+.cleanup-controls { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--s3); }
+.cleanup-controls-end { display: flex; align-items: center; }
+.cleanup-controls-end > * + * { margin-left: 8px; }
+
+.cleanup-list { position: relative; }
+.cleanup-list .vrow { cursor: default; }
+.cleanup-group .row-title { font-weight: 600; }
+.cleanup-badge { flex: none; display: flex; justify-content: flex-end; width: 92px; margin-left: 16px; }
+.cleanup-list .row-meta { min-width: 72px; text-align: right; }
+.cleanup-chevron { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ink-2); }
+.cleanup-chevron .icon { transition: transform var(--normal) var(--ease); }
+.cleanup-group.is-open .cleanup-chevron .icon { transform: rotate(90deg); }
+
+/* what a rule holds, set in under its title */
+.cleanup-item.vrow { padding-left: 46px; }
+.cleanup-item.vrow::before { left: 76px; }
+.cleanup-item .row-title { font-weight: 400; }
+.cleanup-item .row-size { font-weight: 500; }
+.cleanup-item.is-blocked .row-title { color: var(--ink-2); }
+.cleanup-reveal { opacity: 0; }
+.cleanup-item:hover .cleanup-reveal, .cleanup-item:focus-within .cleanup-reveal, .cleanup-item:focus .cleanup-reveal { opacity: 1; }
+.cleanup-detail-row.vrow { align-items: flex-start; min-height: 0; padding: 0; }
+.cleanup-detail-row.vrow::before { display: none; }
+.cleanup-detail { width: 100%; padding: 0 56px 0 46px; font-size: var(--text-sm); color: var(--ink-2); }
+.cleanup-detail p { display: flex; }
+.cleanup-detail p + p { margin-top: 4px; }
+.cleanup-detail .icon { flex: none; margin: 1px 8px 0 0; }
+.cleanup-detail b { font-weight: 500; }
+.cleanup-detail span { min-width: 0; overflow-wrap: anywhere; }
+.cleanup-warning-medium { color: var(--medium-ink); }
+.cleanup-warning-high { color: var(--high-ink); }
+.cleanup-measure { position: absolute; top: 0; right: 0; left: 0; visibility: hidden; pointer-events: none; }
+
+.cleanup-heading.vrow { align-items: flex-end; padding-bottom: 10px; background: var(--fill); }
+.cleanup-heading h2 { font-size: var(--text-md); font-weight: 600; }
+.cleanup-heading p { font-size: var(--text-sm); color: var(--ink-2); }
+
+.cleanup-list.is-moving .vrow { transition: transform var(--normal) var(--ease); }
+.cleanup-list.is-moving .cleanup-item, .cleanup-list.is-moving .cleanup-detail-row { animation: cleanup-in var(--normal) var(--ease); }
+@keyframes cleanup-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .cleanup-list.is-moving .vrow { transition: none; } }

@@ -7,6 +7,12 @@ name: release
 # both halves of a release can be produced from the same commit. `gui/release.sh`
 # remains the local path for a macOS-only build.
 #
+# The macOS build is signed with a Developer ID, notarized and stapled. The
+# certificate and the App Store Connect API key come from repository secrets; see
+# RELEASING.md for what each one is. A tag needs all of them. A manual run with
+# none of them builds ad-hoc instead, which is enough to test the build. Windows
+# is not code signed.
+#
 # `workflow_dispatch` builds and keeps the bundles as workflow artifacts without
 # publishing anything, so a change to the build can be proven before a tag exists
 # to attach it to. Pushing a `v*` tag is what creates the release.
@@ -15,7 +21,7 @@ name: release
 # saying which version is newest and where each platform's payload is, plus a
 # minisign signature over each payload. The app checks that one file and refuses
 # anything the signature does not match, so `TAURI_SIGNING_PRIVATE_KEY` has to be
-# set for the build to produce a release the app will accept — the preflight step
+# set for the build to produce a release the app will accept — the preflight job
 # below fails in seconds rather than after a twenty-minute build if it is not.
 #
 # Updater artifacts are switched on here rather than in tauri.conf.json on
@@ -32,7 +38,67 @@ permissions:
   contents: write
 
 jobs:
+  # Before anything expensive. Each of these is otherwise only missed at the end
+  # of the build, after twenty minutes of compiling.
+  preflight:
+    name: Check the signing secrets
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      macos-signing: ${{ steps.check.outputs.macos-signing }}
+    steps:
+      - name: Check the signing secrets are set
+        id: check
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          failed=0
+
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set, so installed apps would refuse this update. See 'The updater key' in RELEASING.md."
+            failed=1
+          fi
+
+          missing=()
+          total=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                      APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            total=$((total + 1))
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+
+          if [ "${#missing[@]}" -eq 0 ]; then
+            signing=developer-id
+            # An "Apple Development" certificate signs without complaint and is
+            # then rejected by the notary service.
+            case "$APPLE_SIGNING_IDENTITY" in
+              "Developer ID Application: "*) ;;
+              *)
+                echo "::error::APPLE_SIGNING_IDENTITY has to be the full certificate name, starting with 'Developer ID Application: '."
+                failed=1 ;;
+            esac
+          elif [ "$GITHUB_REF_TYPE" != tag ] && [ "${#missing[@]}" -eq "$total" ]; then
+            signing=adhoc
+            echo "::warning::No Apple signing secrets, so the macOS build will be ad-hoc signed and not notarized."
+          else
+            signing=none
+            echo "::error::Missing secrets for the macOS build: ${missing[*]}. See 'Apple signing' in RELEASING.md."
+            failed=1
+          fi
+
+          echo "macos-signing=$signing" >> "$GITHUB_OUTPUT"
+          exit "$failed"
+
   build:
+    needs: preflight
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -53,23 +119,11 @@ jobs:
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # Empty on Windows.
+      MACOS_SIGNING: ${{ matrix.os == 'macos-latest' && needs.preflight.outputs.macos-signing || '' }}
 
     steps:
       - uses: actions/checkout@v4
-
-      # Before anything expensive. Without the key the bundler gets all the way
-      # to packaging and only then refuses, having spent the whole build.
-      - name: Check the updater signing key is set
-        shell: bash
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set. Generate a pair with"
-            echo "::error::  cargo tauri signer generate -w ~/.tauri/cachereaper.key"
-            echo "::error::then add the private half as a repository secret. The public half"
-            echo "::error::belongs in gui/src-tauri/tauri.conf.json under plugins.updater.pubkey,"
-            echo "::error::and must be the partner of this one or installed apps reject the update."
-            exit 1
-          fi
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -92,14 +146,63 @@ jobs:
         shell: bash
         run: rm -f gui/dist/snapshot.json
 
+      # Tauri takes the API key as a file path.
+      - name: Write the App Store Connect key
+        if: env.MACOS_SIGNING == 'developer-id'
+        shell: bash
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+
+      # APPLE_SIGNING_IDENTITY wins over the "-" in tauri.conf.json. With the
+      # certificate and API key also present, Tauri signs the app, notarizes and
+      # staples it, then builds the .dmg, and only then packs and signs the update
+      # payload, so both carry the stapled app.
+      #
+      # An absent secret arrives as an empty string rather than an unset
+      # variable, and Tauri would act on the empty value, so for any other build
+      # they are all removed.
+      #
       # From `gui/`, not `gui/src-tauri/`: the CLI locates the project by looking
       # for a `src-tauri` directory beneath the one it was run in.
       - name: Build
         working-directory: gui
         shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: |
+          if [ "$MACOS_SIGNING" = developer-id ]; then
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+              APPLE_API_ISSUER APPLE_API_KEY
+          fi
           tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} \
             --config '{"bundle":{"createUpdaterArtifacts":true}}'
+
+      # Tauri signs the .dmg but does not notarize it. The update payload is
+      # already made by now and is not touched by this.
+      - name: Notarize and staple the disk image
+        if: env.MACOS_SIGNING == 'developer-id'
+        shell: bash
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          set -euo pipefail
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          gui/release.sh --notarize "$(ls gui/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg | head -1)"
+
+      - name: Remove the App Store Connect key
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       # Stable, version-free names: the landing page links straight at
       # `releases/latest/download/<name>`, which only resolves if the name does
@@ -166,6 +269,29 @@ jobs:
             } > release/updater-windows.json
           fi
           ls -l release
+
+      # On the files as they will be published, not on the build directory. Tauri
+      # ignores a failed staple, so this is where one is caught.
+      - name: Check the signature, notarization and hardened runtime
+        if: env.MACOS_SIGNING == 'developer-id'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          gui/release.sh --verify \
+            gui/src-tauri/target/${{ matrix.target }}/release/bundle/macos/cachereaper.app \
+            release/cachereaper-macos-universal.dmg \
+            release/cachereaper-macos-universal.app.tar.gz
+
+      - name: Check the updater signature
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -j '."darwin-aarch64".signature' release/updater-macos.json > "$RUNNER_TEMP/payload.sig"
+          gui/release.sh --verify-update \
+            release/cachereaper-macos-universal.app.tar.gz "$RUNNER_TEMP/payload.sig"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -259,14 +385,10 @@ jobs:
 
           The `.msi` is the same Windows app for anyone deploying it centrally.
 
-          Neither build is signed by a paid certificate, so each operating system
-          says so once:
-
-          * **macOS** — after copying it to `/Applications`, clear the quarantine
-            flag: `xattr -dr com.apple.quarantine /Applications/cachereaper.app`.
-            `install.sh` in the repo does this for you.
-          * **Windows** — SmartScreen shows "Windows protected your PC". Choose
-            **More info → Run anyway**.
+          * **macOS**: signed with an Apple Developer ID and notarized. Open the
+            disk image and drag cachereaper to Applications.
+          * **Windows**: not code signed yet, so SmartScreen shows "Windows
+            protected your PC". Choose **More info**, then **Run anyway**.
 
           Already have it installed? It will offer this itself the next time you
           open it. `latest.json` and `cachereaper-macos-universal.app.tar.gz` are

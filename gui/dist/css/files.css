@@ -1,0 +1,33 @@
+/* files: Large Files and Old Files. */
+.files-kinds { display: flex; flex-wrap: wrap; margin: -4px -6px 14px 0; }
+.files-kind { display: inline-flex; align-items: center; height: 30px; margin: 0 6px 6px 0; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--fill); color: var(--ink-2); font-weight: 500; white-space: nowrap; transition: background-color var(--fast) linear, color var(--fast) linear, transform var(--fast) var(--ease-out); }
+.files-kind .icon { margin: 0 6px 0 -2px; }
+.files-kind:hover { background: var(--fill-hover); color: var(--ink); }
+.files-kind:active { transform: scale(0.97); }
+.files-kind:disabled { opacity: 0.42; pointer-events: none; }
+.files-kind-count { margin-left: 6px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; opacity: 0.78; }
+.files-kind[aria-pressed="true"] { background: var(--primary); color: var(--primary-ink); }
+
+.files-table .table-header,
+.files-row { display: grid; grid-template-columns: minmax(0, 1fr) 132px 84px 112px 64px; column-gap: 16px; }
+.files-row { padding: 0 10px 0 16px; }
+.files-table .table-header { padding-right: 10px; }
+.files-name { display: flex; align-items: center; min-width: 0; }
+.files-icon { display: flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; margin-right: 12px; border-radius: var(--r-control); background: var(--fill); color: var(--ink-2); }
+.files-bar { height: 5px; overflow: hidden; border-radius: 3px; background: var(--meter-track); }
+.files-bar i { display: block; height: 100%; border-radius: 3px; background: var(--meter-used); transform-origin: 0 50%; }
+.files-size { text-align: right; font-weight: 600; white-space: nowrap; }
+.files-age { text-align: right; font-size: var(--text-sm); color: var(--ink-2); white-space: nowrap; }
+.files-actions { display: flex; justify-content: flex-end; }
+.files-row:hover { background: var(--surface-hover); }
+
+.files-note { display: flex; align-items: center; margin: 0 2px 6px; font-size: var(--text-sm); color: var(--ink-2); }
+.files-note .icon { flex: none; margin-right: 7px; }
+.files-note .tabular { flex: none; margin-left: auto; padding-left: 20px; }
+.files-foot { margin: 14px 2px 0; font-size: var(--text-sm); color: var(--ink-2); }
+
+@media (max-width: 1080px) {
+  .files-table .table-header,
+  .files-row { grid-template-columns: minmax(0, 1fr) 72px 76px 104px 64px; column-gap: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .files-kind:active { transform: none; } }

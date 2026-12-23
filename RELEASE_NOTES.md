@@ -1,59 +1,40 @@
-# CacheReaper 2.1.0 — Rules that prove it
+# CacheReaper 3.0.0
 
-Some space cannot be judged by where it sits. An old VS Code extension looks
-exactly like the current one, and a Codex worktree is safe to remove only while
-git says nothing in it would be lost. CacheReaper 2.1 adds rules for places like
-these. Each one claims a folder only when it can prove the folder is disposable,
-and proves it again immediately before deleting it.
+A new desktop app. It opens on one number, how much can be cleaned safely, and
+everything else is one click away in the sidebar.
 
-## New rules
+## What's new
 
-- **Superseded editor extensions** (low risk): VS Code, VS Code Insiders and
-  Cursor record replaced versions in `extensions/.obsolete`. A folder is claimed
-  only when it is listed there and missing from `extensions.json`. Version
-  numbers are never compared.
-- **Claude Code session temp folders** (medium, macOS): a session folder in your
-  own `/tmp/claude-<uid>` that nothing has written to for 7 days.
-- **brag video intermediates** (medium): the `work/` folder of a `brag-output*`
-  folder, once `brag-plan.md` and a finished `.mp4` sit beside it. The finished
-  video is never claimed.
-- **Finished Codex worktrees** (high): a linked worktree in `~/.codex/worktrees`
-  with a clean `git status` and every commit on a remote. It is removed with
-  `git worktree remove`, so the main repository forgets it too.
-- **Adobe leftovers** (medium, CLI with `--system`): an `Adobe <product>
-  <version>` support folder whose version is no longer installed, when a sibling
-  folder for an installed version shows how that product names its folders.
-- **Simulator dyld caches** (low, CLI with `--system`) and **Google Updater
-  downloads** (low).
+- **New design.** Built for current macOS, with Liquid Glass on macOS 26. Light
+  and dark modes, or follow the system.
+- **One plain list for each kind of file.** App Caches, Developer Junk, System
+  Junk, Large Files, Old Files, Duplicates and Leftovers. Every item you can
+  clean says how you get it back.
+- **Perspective.** A full-window Disk Map with everything else hidden, so you see
+  only your disk.
+- **One Scan button.** Scan your home folder, the entire disk, a folder you
+  choose or a saved profile. A normal scan reads sizes and dates, never file
+  contents. Finding duplicates does read contents, and says so first.
+- **Signed and notarized on macOS.** The app opens normally after download, with
+  no Terminal command.
+- **Correct whole-disk totals.** An entire-disk scan no longer counts the data
+  volume twice.
 
-## Desktop app
+The Planner, cleanup history, quarantine and snapshots are all still here.
 
-The desktop app now shows and deletes these rules too, using the same proofs. A
-finding appears only when the scanned folder contains it. Adobe leftovers and
-simulator dyld caches are system locations the app cannot delete, so it does not
-show them; use `sudo cachereaper clean --system` instead.
+## What has not changed
 
-## Safety
-
-- Every proof runs again immediately before deletion. A folder that changed
-  after the scan, such as a reinstalled extension, a resumed session or an
-  edited worktree, is skipped as "no longer proven".
-- Deletion stays confined to your home folder and the folders you scanned, plus
-  your own `/tmp/claude-<uid>` for Claude Code session folders. Every level of
-  that path must be a real directory you own.
-- OneDrive's Lists cache stays behind the cloud-sync guard, and simulator
-  runtimes can only be removed by `xcrun simctl runtime delete`.
-  `cachereaper tools` prints the commands for both.
+- Nothing is deleted without a rule, and every item is checked again just before
+  it is removed.
+- Large and old files can be shown in Finder, not deleted from the app.
+- An entire-disk scan only cleans inside your home folder. Anything outside it is
+  marked review only.
 
 ## Upgrading
 
-Existing desktop installations from 1.5 or later should offer 2.1.0 through the
-built-in updater. Earlier desktop versions should install the latest package
-manually. The Python CLI can update itself with `cachereaper update --install`.
+Version 1.5 and later offer this update themselves. macOS may ask once more for
+access to Desktop, Documents and Downloads, because the app now has a permanent
+signature. Later updates should not ask again.
 
-## Verification
-
-The release candidate passed 152 Rust core tests on macOS, Linux and Windows,
-79 Python CLI tests, 133 frontend checks, strict Clippy and an optimized desktop
-build. On a real Mac, the desktop app's finders returned the same 21 paths as
-the CLI.
+The Windows app is not code signed yet, so SmartScreen may still warn when you
+run the installer.

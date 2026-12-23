@@ -1,0 +1,46 @@
+/* onboarding: styles for this view only. Scope every rule under #view-<id> or a .onboarding- prefix. */
+.onboarding-sheet .sheet-body { padding: 36px 36px 24px; }
+.onboarding-sheet .sheet-footer { align-items: center; }
+.onboarding-step { animation: onboarding-in var(--slow) var(--ease); }
+@keyframes onboarding-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.onboarding-head { text-align: center; }
+.onboarding-mark { display: block; margin: 0 auto 18px; image-rendering: pixelated; }
+.onboarding-title { outline: none; font: 700 26px / 1.15 var(--font-display); letter-spacing: -0.022em; }
+.onboarding-head p { max-width: 400px; margin: 8px auto 0; color: var(--ink-2); }
+.onboarding-back { margin-right: auto; }
+
+.onboarding-points { max-width: 408px; margin: 30px auto 4px; }
+.onboarding-points li { display: flex; align-items: flex-start; }
+.onboarding-points li + li { margin-top: 20px; }
+.onboarding-points strong { display: block; font-weight: 600; }
+.onboarding-points p { color: var(--ink-2); }
+.onboarding-tiers { display: flex; margin-top: 8px; }
+.onboarding-tiers > * + * { margin-left: 6px; }
+
+.onboarding-row-icon { display: flex; flex: none; margin-right: 14px; color: var(--ink-2); }
+.onboarding-rows { overflow: hidden; margin-top: 24px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); }
+:root[data-theme="dark"] .onboarding-rows { background: rgba(255, 255, 255, 0.055); } /* the sheet is already the surface colour */
+:root[data-theme="dark"] .onboarding-choice:hover { background: var(--fill); }
+:root[data-theme="dark"] .onboarding-choice:active { background: var(--fill-hover); }
+.onboarding-rows + .onboarding-rows { margin-top: 12px; }
+.onboarding-row { position: relative; display: flex; align-items: center; width: 100%; min-height: 60px; padding: 10px 16px; border: 0; background: transparent; text-align: left; }
+.onboarding-row + .onboarding-row::before { content: ""; position: absolute; top: 0; right: 0; left: 50px; height: 1px; background: var(--hairline); }
+.onboarding-row-text { flex: 1 1 auto; min-width: 0; margin-right: 12px; }
+.onboarding-row-text strong { display: block; font-weight: 500; }
+.onboarding-row-text span { display: block; font-size: var(--text-sm); color: var(--ink-2); }
+.onboarding-choice { min-height: 68px; transition: background-color var(--fast) linear; }
+.onboarding-choice > .icon { flex: none; color: var(--ink-3); }
+.onboarding-choice:hover { background: var(--surface-hover); }
+.onboarding-choice:active { background: var(--fill); }
+.onboarding-choice:focus-visible { outline-offset: -3px; border-radius: var(--r-card); }
+.onboarding-sheet .notice { margin-top: 12px; }
+
+@media (max-height: 700px) {
+  .onboarding-sheet .sheet-body { padding-top: 28px; }
+  .onboarding-points { margin-top: 22px; }
+  .onboarding-points li + li { margin-top: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-step { animation-name: onboarding-fade; }
+}
+@keyframes onboarding-fade { from { opacity: 0; } to { opacity: 1; } }

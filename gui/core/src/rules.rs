@@ -512,6 +512,10 @@ pub fn all_findings_excluding(
 /// gitignore-gated candidates resolved, plus the proven rules that are found
 /// by directory name during the same walk.
 pub fn artifact_findings(tree: &Tree) -> Vec<Finding> {
+    artifact_findings_in(tree, &crate::guard::home())
+}
+
+fn artifact_findings_in(tree: &Tree, home: &Path) -> Vec<Finding> {
     let matcher = ArtifactMatcher::new();
     let mut direct = Vec::new();
     let mut deferred: Vec<(u32, PathBuf, ArtifactRule)> = Vec::new();
@@ -522,6 +526,11 @@ pub fn artifact_findings(tree: &Tree) -> Vec<Finding> {
     // project artifacts, hidden directories are skipped unless they are
     // themselves an artifact name, and nothing inside a claimed artifact is
     // claimed again. Index order is topological, so one forward pass suffices.
+    //
+    // Those top-level names are about home, and home is not always the root. In
+    // a scan of the whole disk ~/Library is three levels down, and a
+    // node_modules in there belongs to an installed app, not to a project.
+    let home = find_node(tree, home).unwrap_or(0);
     let skip_top: HashSet<&str> = SKIP_TOP_LEVEL.iter().copied().collect();
     let hidden_artifacts: HashSet<&str> = rules()
         .artifacts
@@ -539,7 +548,8 @@ pub fn artifact_findings(tree: &Tree) -> Vec<Finding> {
         let parent = node.parent as usize;
         let hidden_ok =
             !node.name.starts_with('.') || hidden_artifacts.contains(node.name.as_str());
-        let top_ok = node.depth != 1 || !skip_top.contains(node.name.as_str());
+        let top = node.depth == 1 || node.parent == home;
+        let top_ok = !top || !skip_top.contains(node.name.as_str());
         eligible[idx] = eligible[parent] && !claimed[parent] && hidden_ok && top_ok;
     }
 
@@ -664,6 +674,35 @@ mod tests {
             matcher.match_dir("node_modules", &empty, path).is_some(),
             "node_modules is unambiguous"
         );
+    }
+
+    #[test]
+    fn a_whole_disk_scan_leaves_the_same_home_folders_alone() {
+        let root = std::env::temp_dir().join(format!(
+            "cachereaper-rules-home-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("Users/me");
+        for dir in ["Library/SomeApp", "code/site"] {
+            std::fs::create_dir_all(home.join(dir).join("node_modules/pkg")).unwrap();
+        }
+        let scan = |from: &Path| {
+            let tree =
+                crate::scan::scan_with_markers(from, 2, marker_vocabulary(), Vec::new(), |_, _| {})
+                    .unwrap();
+            artifact_findings_in(&tree, &home)
+                .into_iter()
+                .map(|finding| finding.path)
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![home.join("code/site/node_modules")];
+        assert_eq!(scan(&home), expected);
+        assert_eq!(scan(&root), expected, "an app's own files were offered");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

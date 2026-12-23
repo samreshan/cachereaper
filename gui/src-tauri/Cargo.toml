@@ -1,6 +1,6 @@
 [package]
 name = "cachereaper-gui"
-version = "2.1.0"
+version = "3.0.0"
 edition = "2021"
 description = "Treemap disk visualiser that knows which blocks are safe to delete"
 license = "MIT"
@@ -10,7 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 cachereaper-core = { path = "../core" }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
@@ -18,7 +18,18 @@ serde_json = "1"
 notify = "8.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3.2", features = ["NSError", "NSFileManager", "NSString", "NSURL"] }
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSGlassEffectView",
+    "NSGraphics",
+    "NSResponder",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", features = ["NSError", "NSFileManager", "NSGeometry", "NSString", "NSURL"] }
 
 [features]
 # used by `cargo tauri dev`/`build` on some platforms

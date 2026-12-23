@@ -1,0 +1,210 @@
+/* Design tokens. Light is the default; core/theme-boot.js sets data-theme
+   before first paint, so there is one switch and no media query to disagree
+   with it. */
+:root {
+  color-scheme: light;
+
+  /* type */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 17px;
+  --title-md: 22px;
+  --title-lg: 28px;
+  --hero: 64px;
+
+  /* 4px grid */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+  --s10: 40px;
+  --s12: 48px;
+
+  /* concentric corners: window 26, sidebar 18, control 10 */
+  --r-window: 26px;
+  --r-panel: 18px;
+  --r-card: 14px;
+  --r-control: 10px;
+  --r-small: 6px;
+  --r-pill: 999px;
+
+  /* layout */
+  --sidebar-width: 232px;
+  --sidebar-gap: 8px;
+  --content-left: 248px;
+  --toolbar-height: 52px;
+  --page-inset: 32px;
+
+  /* surfaces */
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --surface-hover: #fafafb;
+  --surface-sunken: #ececef;
+  --fill: rgba(60, 60, 67, 0.08);
+  --fill-hover: rgba(60, 60, 67, 0.12);
+  --fill-press: rgba(60, 60, 67, 0.18);
+  --hairline: rgba(0, 0, 0, 0.09);
+  --hairline-strong: rgba(0, 0, 0, 0.16);
+
+  /* ink */
+  --ink: #1d1d1f;
+  --ink-2: #636368;
+  --ink-3: #8a8a90;
+  --ink-inverse: #ffffff;
+
+  /* primary button */
+  --primary: #1d1d1f;
+  --primary-hover: #333336;
+  --primary-ink: #ffffff;
+
+  /* selection and focus only */
+  --blue: #007aff;
+  --blue-ink: #0060d0;
+  --blue-soft: rgba(0, 122, 255, 0.1);
+  --focus: rgba(0, 122, 255, 0.55);
+
+  /* risk tiers only. -ink is the readable text version */
+  --low: #2fa84f;
+  --low-ink: #1d7a37;
+  --low-soft: rgba(47, 168, 79, 0.12);
+  --medium: #e8930c;
+  --medium-ink: #985900;
+  --medium-soft: rgba(232, 147, 12, 0.14);
+  --high: #e0383e;
+  --high-ink: #c0262c;
+  --high-soft: rgba(224, 56, 62, 0.11);
+
+  /* capacity bar, neutral parts */
+  --meter-track: rgba(60, 60, 67, 0.12);
+  --meter-used: #8d8d93;
+  --meter-used-soft: #c3c3c8;
+
+  /* glass */
+  --glass-fill: rgba(255, 255, 255, 0.66);
+  --glass-thick-fill: rgba(250, 250, 252, 0.88);
+  --glass-solid: #fbfbfc;
+  --glass-edge: rgba(255, 255, 255, 0.95);
+  --glass-line: rgba(0, 0, 0, 0.09);
+  --glass-blur: blur(28px) saturate(180%);
+  --sidebar-fill: rgba(255, 255, 255, 0.62);
+  --scrim: rgba(20, 20, 24, 0.26);
+
+  /* shadow */
+  --shadow-card: 0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-control: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 1.5px rgba(0, 0, 0, 0.08);
+  --shadow-glass: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 20px rgba(0, 0, 0, 0.07);
+  --shadow-float: 0 2px 6px rgba(0, 0, 0, 0.06), 0 14px 40px rgba(0, 0, 0, 0.16);
+  --shadow-sheet: 0 4px 12px rgba(0, 0, 0, 0.08), 0 30px 80px rgba(0, 0, 0, 0.28);
+
+  /* motion: critically damped, no overshoot */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.25, 0.8, 0.35, 1);
+  --fast: 140ms;
+  --normal: 240ms;
+  --slow: 340ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #1b1b1d;
+  --surface: #262629;
+  --surface-hover: #2b2b2f;
+  --surface-sunken: #141416;
+  --fill: rgba(235, 235, 245, 0.09);
+  --fill-hover: rgba(235, 235, 245, 0.14);
+  --fill-press: rgba(235, 235, 245, 0.2);
+  --hairline: rgba(255, 255, 255, 0.09);
+  --hairline-strong: rgba(255, 255, 255, 0.18);
+
+  --ink: #f5f5f7;
+  --ink-2: #a5a5ac;
+  --ink-3: #7d7d85;
+  --ink-inverse: #1d1d1f;
+
+  --primary: #f5f5f7;
+  --primary-hover: #ffffff;
+  --primary-ink: #1d1d1f;
+
+  --blue: #0a84ff;
+  --blue-ink: #55abff;
+  --blue-soft: rgba(10, 132, 255, 0.13);
+  --focus: rgba(64, 156, 255, 0.7);
+
+  --low: #34b95a;
+  --low-ink: #5fd481;
+  --low-soft: rgba(52, 185, 90, 0.17);
+  --medium: #f0a024;
+  --medium-ink: #f5b757;
+  --medium-soft: rgba(240, 160, 36, 0.17);
+  --high: #f04a4f;
+  --high-ink: #ff8285;
+  --high-soft: rgba(240, 74, 79, 0.18);
+
+  --meter-track: rgba(235, 235, 245, 0.11);
+  --meter-used: #85858c;
+  --meter-used-soft: #55555b;
+
+  --glass-fill: rgba(50, 50, 54, 0.62);
+  --glass-thick-fill: rgba(42, 42, 45, 0.88);
+  --glass-solid: #303034;
+  --glass-edge: rgba(255, 255, 255, 0.17);
+  --glass-line: rgba(255, 255, 255, 0.1);
+  --sidebar-fill: rgba(58, 58, 63, 0.5);
+  --scrim: rgba(0, 0, 0, 0.46);
+
+  --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-control: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-glass: 0 1px 2px rgba(0, 0, 0, 0.2), 0 6px 20px rgba(0, 0, 0, 0.24);
+  --shadow-float: 0 2px 6px rgba(0, 0, 0, 0.24), 0 16px 44px rgba(0, 0, 0, 0.5);
+  --shadow-sheet: 0 4px 14px rgba(0, 0, 0, 0.3), 0 34px 90px rgba(0, 0, 0, 0.62);
+}
+
+/* Windows keeps its native title bar, so the sidebar is flush. */
+:root[data-platform="windows"],
+:root[data-platform="linux"] {
+  --sidebar-gap: 0px;
+  --content-left: 232px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --fast: 80ms; --normal: 120ms; --slow: 120ms; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme="dark"] {
+    --glass-blur: none;
+    --glass-fill: var(--glass-solid);
+    --glass-thick-fill: var(--glass-solid);
+    --sidebar-fill: var(--glass-solid);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --ink-2: #3f3f43;
+    --ink-3: #55555a;
+    --hairline: rgba(0, 0, 0, 0.4);
+    --glass-line: rgba(0, 0, 0, 0.5);
+    --glass-fill: var(--glass-solid);
+    --glass-thick-fill: var(--glass-solid);
+    --sidebar-fill: var(--glass-solid);
+  }
+  :root[data-theme="dark"] {
+    --ink-2: #d2d2d8;
+    --ink-3: #b8b8bf;
+    --hairline: rgba(255, 255, 255, 0.45);
+    --glass-line: rgba(255, 255, 255, 0.55);
+    --glass-fill: var(--glass-solid);
+    --glass-thick-fill: var(--glass-solid);
+    --sidebar-fill: var(--glass-solid);
+  }
+}

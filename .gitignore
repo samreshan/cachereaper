@@ -27,3 +27,8 @@ gui/src-tauri/gen/schemas/
 # the working tree by accident cannot be committed.
 *.key
 *.key.pub
+
+# exported signing material
+*.p12
+*.p8
+*.cer

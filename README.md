@@ -22,10 +22,9 @@
 Reclaim disk space from caches and build artifacts, with a risk tier on every
 finding and guards that make it hard to delete something you wanted.
 
-**Version 2.0** adds explicit whole-disk and all-files inspection, locally proven
-duplicates, recoverable personal-file actions, snapshot trends, typed Ask and
-Plan workspaces, and bounded storage intelligence. Read the complete
-[2.0 release notes](RELEASE_NOTES.md).
+**Version 3.0** is a new desktop app: light and dark modes, one plain list for
+each kind of file, a full-window map of your disk, and a signed and notarized
+macOS build. Read the [release notes](RELEASE_NOTES.md).
 
 **Nothing is deleted without a rule**, and every rule carries a tier and a
 "here's how you get it back" note. **Build artifacts must prove what they are** —
@@ -54,8 +53,12 @@ HIGH RISK     stateful or expensive - review each one   [1.8G]
 
 ## Install
 
-**Desktop app, macOS** — downloads the [latest release](https://github.com/samreshan/cachereaper/releases/latest)
-into `/Applications`, ready to open:
+**Desktop app, macOS**: download
+[`cachereaper-macos-universal.dmg`](https://github.com/samreshan/cachereaper/releases/latest/download/cachereaper-macos-universal.dmg),
+open it and drag cachereaper to Applications. From 3.0 it is signed with an Apple
+Developer ID and notarized, so it opens like any other app.
+
+Or from the terminal, which checks the signature before installing:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/samreshan/cachereaper/main/install.sh -o install.sh
@@ -75,32 +78,25 @@ install -m 755 cachereaper/cachereaper.py ~/.local/bin/cachereaper
 ```
 
 <details>
-<summary>Downloaded the <code>.dmg</code> by hand and macOS says it is damaged?</summary>
+<summary>macOS says the app is damaged?</summary>
 
-It isn't. The app is signed ad-hoc rather than with an Apple Developer ID (that
-needs a paid membership), so Gatekeeper can't attribute it to anyone and says
-"damaged" when it means *unidentified*. On macOS 15+ there is no right-click →
-Open for this any more. After dragging it to Applications:
+That is a release from before 3.0. Those were not signed with a Developer ID, so
+macOS cannot tell who made them and calls them damaged. Install the latest
+version instead. If you need an older one, `bash install.sh v2.1.0` installs it
+and clears the flag that blocks it.
 
-```bash
-xattr -dr com.apple.quarantine /Applications/cachereaper.app
-```
-
-That clears the flag macOS puts on browser downloads — the same decision the
-Privacy & Security pane asks for, made up front. `install.sh` does it for you.
-Building from source with `./gui/release.sh` avoids the question entirely.
+If 3.0 or later says this, the download really is incomplete or altered. Delete
+it and download it again.
 </details>
 
 <details>
 <summary>Windows says "Windows protected your PC"?</summary>
 
-Same cause, different wording. The installer is not signed with a paid code
-signing certificate, so SmartScreen has no publisher to name and warns about
-what it cannot identify rather than what it found. Choose **More info → Run
-anyway**.
+The Windows installer is not code signed yet, so SmartScreen has no publisher to
+name and warns about it. Choose **More info**, then **Run anyway**.
 </details>
 
-## Use it
+## Use the CLI
 
 ```bash
 cachereaper                                  # scan, low-risk only (default)
@@ -135,19 +131,51 @@ points you back at pip instead.
 
 ## The desktop app
 
-A treemap with the risk tiers painted on top. GrandPerspective shows you what is
-big; cachereaper shows you what is big **and** safe to delete.
+GrandPerspective shows you what is big. cachereaper shows you what is big **and**
+safe to delete.
 
-### Scan modes
+Press **Scan**. When it finishes, Overview shows how much can be cleaned safely
+and what is using the rest of the disk. The sidebar has a list for each kind of
+file:
 
-The v2 scanner separates three levels of inspection so a storage overview does
-not silently become a content scan:
+| view | what it shows |
+| --- | --- |
+| **Overview** | disk use by category, what can be cleaned, and how fast the disk is filling |
+| **Disk Map** | a treemap of everything scanned. **Perspective** hides the rest of the window |
+| **App Caches**, **Developer Junk**, **System Junk** | what the rules found. Tick items and clean them |
+| **Large Files**, **Old Files** | show in Finder only, never deleted by cachereaper |
+| **Duplicates** | exact copies, proven by reading the files. Move one to the Trash or quarantine |
+| **Leftovers** | data from apps that no longer seem to be installed. Show in Finder only |
+| **Planner** | ask a question about the scan, or plan how to free a set amount |
+| **History** | cleanup receipts, quarantine and past scans |
 
-| mode | reads | produces |
+Colour means risk and nothing else: green, amber and red are the three tiers.
+On the map, selecting anything inside a `node_modules` selects *that folder*, not
+*those 400 files*.
+
+**Settings** (⌘,) has the theme (System, Light or Dark), folder access, profiles,
+exclusions and updates.
+
+### What to scan
+
+The menu beside **Scan** chooses where to look: your home folder (the default),
+the entire disk, a folder you choose, or a saved profile. Scanning the entire
+disk is for looking: cleaning stays inside your home folder, and anything found
+outside it is marked **review only**. To clean an external drive or another
+folder outside home, choose that folder itself.
+
+### Scan depth
+
+A storage overview should never quietly become a content scan, so there are three
+separate depths:
+
+| depth | reads | produces |
 | --- | --- | --- |
-| **Cache** | directory metadata and rule markers | known caches and build artifacts; the fast default |
-| **Whole Disk** | file metadata, never contents | category totals, largest files, old large files, and the treemap |
-| **All Files** | Whole Disk metadata plus candidate contents | locally proven exact duplicate groups using a partial filter followed by full SHA-256 hashes |
+| **Standard** | file metadata, never contents | everything except Duplicates. The default |
+| **Known caches only** | directory metadata and rule markers | known caches and build artifacts. Faster, in the advanced options |
+| **Duplicates** | Standard, plus the contents of possible copies | exact duplicates, proven with full SHA-256 hashes. Started from Duplicates or the advanced options |
+
+The rest of this section calls these Whole Disk, Cache and All Files.
 
 Whole Disk insights are read-only. Personal files are never sent through the
 cache deletion path. In All Files mode, one member of a fully verified duplicate
@@ -170,13 +198,13 @@ scan evidence after a move, never overwrites an occupied restore path, and can
 recover a move interrupted between its planned and completed manifest events.
 
 Quarantine retention defaults to 30 days and can be changed to 7, 30, 90, 365,
-or **Never**. Nothing expires automatically: after the deadline, the history UI
+or **Never**. Nothing expires automatically: after the deadline, History
 can expose a permanent-expiry action that requires typing an item-specific phrase.
 Immediately before deletion, CacheReaper rehashes the quarantined file and
 requires an unchanged peer captured from the original duplicate group. Legacy
 records without that evidence remain restorable but cannot be expired.
 
-The Action History sheet projects cleanup receipts, quarantine manifests, and
+**History** projects cleanup receipts, quarantine manifests, and
 native Trash transaction events into one chronological audit view. Interrupted
 moves are never presented as successful: they become an explicit
 `recovery-required` state with the correct recovery location.
@@ -253,41 +281,23 @@ Folders designated as **immutable reference roots** remain in scans and can act
 as master copies when proving duplicates. CacheReaper blocks cache deletion,
 quarantine, restore, and deletion of any ancestor folder that would modify a
 reference root. These boundaries are shared by the desktop app and CLI; ignoring
-saved scan exclusions never disables them. Manage them under **Profiles,
-Reference Roots & Exclusions**.
+saved scan exclusions never disables them. Manage them in **Settings**.
 
-It opens by asking what to look at rather than walking your disk uninvited, and
-holds the window with a live count while it scans. **Scan folder…** repoints it
-later — an external drive, one project, `~/Library`.
+### Folder access
 
-macOS gates three folders — Desktop, Documents, Downloads — and left alone it
-raises a consent dialog for each one mid-scan, from whichever thread got there
-first. cachereaper asks for them up front instead, in one screen, with a switch
-each. Aim it at a project directory and it asks for nothing at all. Answers live
-in `~/.cachereaper/config.json`, and a folder you allowed can be handed back from
-the same screen, which resets macOS to asking again.
+macOS gates three folders, Desktop, Documents and Downloads, and left alone it
+raises a consent dialog for each one mid-scan. cachereaper asks for them up front
+instead, in one screen, with a switch each. Aim it at a project directory and it
+asks for nothing at all. Answers live in `~/.cachereaper/config.json`, and a
+folder you allowed can be handed back from the same screen, which resets macOS to
+asking again.
 
 **The scan itself never raises a dialog.** A folder you have not allowed is not
 read, and the Photos library, Contacts, Calendars and Reminders are never read at
-all — each is its own consent prompt and no rule claims anything inside them.
-Because the app is signed ad-hoc rather than with a Developer ID, macOS ties
-those permissions to the exact build, so **upgrading resets them** and the first
-scan after an update asks once more.
+all: each is its own consent prompt and no rule claims anything inside them.
 
-| | |
-| --- | --- |
-| **Scan folder…** | choose a different root and rescan |
-| click | drill into a folder |
-| backspace / **↑** | go back up |
-| **Select** mode (or `s`) | click blocks, or drag a box to take many |
-| ⌥click in Select | drill in instead of selecting |
-| ⌘click in Explore | select the nearest claimed folder |
-| right-click · ⌘R | reveal in Finder |
-| esc | clear the selection |
-
-Colour carries one meaning: tiers stay saturated, anything unclaimed drains to
-grey so it recedes. Dragging a box across a `node_modules` means *that folder*,
-not *those 400 files*.
+Before 3.0 every update reset these permissions. Upgrading to 3.0 may ask one
+last time, because the app moved to a permanent Developer ID signature.
 
 ### Scan accounting, profiles, and cancellation
 
@@ -313,25 +323,19 @@ the access or update preferences already stored there.
 
 ### Updates
 
-The app asks the release page whether there is a newer build as soon as it
-opens, before a folder is chosen or a scan begins, and says nothing unless there
-is. When there is, the home screen names the version and offers to install it —
-one click, and it downloads, replaces itself and restarts. The same card stays
-available in the results panel after a scan. Nothing about your machine is sent,
-and nothing is installed without being asked for: this tool deletes files, so
-the binary that does that is not something to swap out quietly.
+The app asks the release page whether there is a newer build when it opens, and
+says nothing unless there is. When there is, it names the version and offers to
+install it: one click, and it downloads, replaces itself and restarts. Nothing
+about your machine is sent, and nothing is installed without being asked for.
+This tool deletes files, so the binary that does that is not something to swap
+out quietly.
 
-The bottom of the panel has the version, a **Check for updates** button for
-asking on the spot, and a **check on launch** switch if you would rather it
-didn't. The switch does not affect the button.
+**Settings** has the version, a **Check for updates** button, and a switch for
+checking on launch.
 
-Every release is signed with a key whose public half is compiled into the app,
-and a download that does not match it is refused rather than installed — which
-also means the update path does not care that the app is unsigned as far as
-Gatekeeper is concerned. An update installed this way is never quarantined, so
-there is no `xattr` step and no Privacy & Security detour on the way to it —
-only the folder permissions, which macOS ties to the build and which the first
-scan afterwards asks for again.
+Every update is signed with a key whose public half is compiled into the app, and
+a download that does not match it is refused. That check is separate from Apple's
+signature and applies on Windows too.
 
 Copies of 1.4.0 and earlier have no updater in them and have to be replaced once,
 by hand, before they can start doing this themselves.
@@ -419,13 +423,14 @@ against.
 
 ```bash
 ./gui/dev.sh ~/Programming                        # map in a browser, no desktop build
-./gui/release.sh                                  # universal .app + .dmg
+./gui/release.sh                                  # universal .app + .dmg, ad-hoc signed
 
 python3 -m unittest discover -s tests             # CLI
 cargo test --manifest-path gui/core/Cargo.toml    # scanner, guards, deletion
-node gui/tests/treemap.test.mjs                   # treemap layout
-node gui/tests/v16.test.mjs                       # findings, health, receipts, DOM contracts
+for t in gui/tests/*.mjs; do node "$t"; done      # frontend
 ```
+
+[RELEASING.md](RELEASING.md) covers signing, notarization and publishing.
 
 New rules are the most useful contribution. A rule needs an id, a tier, a label,
 and an honest `regen` string. If the name is ambiguous, gate it behind a marker

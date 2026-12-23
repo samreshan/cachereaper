@@ -9,7 +9,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::guard::{home, matching_reference_root, validate_for_delete_in, Target};
+use crate::guard::{
+    home, matching_reference_root, validate_for_delete_in, validate_location_in, Target,
+};
 use crate::history::{
     free_space, now_millis, signed_free_space_change, ReceiptHeader, ReceiptItem, ReceiptSummary,
     RECEIPT_SCHEMA,
@@ -26,15 +28,45 @@ pub struct PurgeResult {
     pub audit_error: Option<String>,
 }
 
-/// Deletion is confined to $HOME plus any roots explicitly scanned.
+/// Deletion is confined to $HOME plus any roots explicitly scanned, except the
+/// disk home is on. Scanning that is how you look at the whole disk, not a
+/// request to clean all of it.
 pub fn allowed_roots(extra: &[PathBuf]) -> Vec<PathBuf> {
-    let mut roots = vec![home()];
+    let home = home();
+    let whole_disk = |root: &Path| {
+        (root.parent().is_none() && home.starts_with(root))
+            // the same disk under its other name; see `scan::DATA_VOLUME`
+            || Path::new("/System/Volumes/Data").starts_with(root)
+    };
+    let mut roots = vec![home.clone()];
     for root in extra {
-        if root != Path::new("/") && root.components().count() >= 2 {
+        if !whole_disk(root) && root.components().count() >= 2 {
             roots.push(root.clone());
         }
     }
     roots
+}
+
+/// Why `target` may not be touched where it is, or `""`. A reference root always
+/// wins; after that `validate` says how much of the guard to run.
+fn refusal(
+    target: &Target,
+    reference_roots: &[PathBuf],
+    validate: impl FnOnce() -> String,
+) -> String {
+    matching_reference_root(&target.path, reference_roots)
+        .map(|root| format!("reference root is immutable: {}", root.display()))
+        .unwrap_or_else(validate)
+}
+
+/// Whether `purge` would accept a target the scan just found: the same reference
+/// roots, allowed roots and guard. Only a proven rule's proof is not run again.
+/// This decides what the app offers; `purge` still decides what it removes.
+pub fn can_clean(target: &Target, allowed: &[PathBuf], reference_roots: &[PathBuf]) -> bool {
+    refusal(target, reference_roots, || {
+        validate_location_in(target, allowed, &Locations::system())
+    })
+    .is_empty()
 }
 
 static RECEIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -132,9 +164,9 @@ pub(crate) fn purge_in(
     };
 
     for target in targets {
-        let why = matching_reference_root(&target.path, reference_roots)
-            .map(|root| format!("reference root is immutable: {}", root.display()))
-            .unwrap_or_else(|| validate_for_delete_in(target, allowed, at));
+        let why = refusal(target, reference_roots, || {
+            validate_for_delete_in(target, allowed, at)
+        });
         if !why.is_empty() {
             receipt_skipped += 1;
             if why != "already gone" {
@@ -416,6 +448,74 @@ mod tests {
         assert_eq!(result.removed, 0);
         assert!(result.skipped[0].contains("reference root is immutable"));
         assert!(victim.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A whole-disk scan is for looking. Having scanned "/" must leave exactly
+    /// the delete roots there were before it.
+    #[cfg(unix)]
+    #[test]
+    fn scanning_the_whole_disk_never_widens_deletion_beyond_home() {
+        let before = allowed_roots(&[]);
+        assert_eq!(before, vec![home()]);
+        for whole_disk in ["/", "/System", "/System/Volumes/Data"] {
+            assert_eq!(allowed_roots(&[PathBuf::from(whole_disk)]), before);
+        }
+
+        // a perfectly ordinary cache folder that is not under home
+        let root = fixture();
+        let victim = root.join("proj/node_modules");
+        let t = target(victim.clone(), "node_modules");
+        let allowed = allowed_roots(&[PathBuf::from("/")]);
+        assert!(!victim.starts_with(home()), "fixture must be outside home");
+
+        assert!(!can_clean(&t, &allowed, &[]), "offered as cleanable");
+        let result = purge_to(&[t], &allowed, &[], false, &root.join(".audit"));
+        assert_eq!(result.removed, 0);
+        assert!(result.skipped[0].contains("outside allowed roots"));
+        assert!(victim.exists());
+
+        // home itself stays cleanable from a "/" scan, so the refusal above is
+        // about where the target is and not about the scan
+        assert!(allowed.contains(&home()));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scanning_the_home_drive_never_widens_deletion_beyond_home() {
+        let drive: PathBuf = home().components().take(2).collect();
+        assert_eq!(allowed_roots(&[drive]), vec![home()]);
+        let external = PathBuf::from("Q:\\");
+        assert!(allowed_roots(&[external.clone()]).contains(&external));
+    }
+
+    /// What the list offers and what `purge` accepts are one decision.
+    #[test]
+    fn can_clean_agrees_with_purge() {
+        let root = fixture();
+        std::fs::create_dir_all(root.join("proj/.git/target")).unwrap();
+        let good = target(root.join("proj/node_modules"), "node_modules");
+        let mut system = target(root.join("proj/src"), "src");
+        system.rule_id = "adobe-orphaned".into();
+        let cases = [
+            (good.clone(), vec![], true),
+            (good, vec![root.join("proj")], false),
+            (
+                target(root.join("proj/.git/target"), "target"),
+                vec![],
+                false,
+            ),
+            (target(root.join("proj/src"), "node_modules"), vec![], false),
+            (target(root.join("proj/missing"), "missing"), vec![], false),
+            (system, vec![], false),
+        ];
+        let allowed = std::slice::from_ref(&root);
+        for (t, references, expected) in cases {
+            assert_eq!(can_clean(&t, allowed, &references), expected, "{t:?}");
+            let dry = purge_to(std::slice::from_ref(&t), allowed, &references, true, &root);
+            assert_eq!(dry.removed == 1, expected, "{t:?}: {:?}", dry.skipped);
+        }
         std::fs::remove_dir_all(&root).ok();
     }
 }

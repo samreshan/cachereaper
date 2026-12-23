@@ -1,0 +1,56 @@
+/* clean: the review sheet and receipt. Every rule has a .clean- prefix. */
+.clean-sheet .sheet-header p { font-variant-numeric: tabular-nums; }
+/* content fades out above the buttons; the body's own bottom padding clears it at the end */
+.clean-sheet .sheet-body { -webkit-mask-image: linear-gradient(to top, transparent, #000 22px); mask-image: linear-gradient(to top, transparent, #000 22px); }
+.clean-section + .clean-section { margin-top: var(--s6); }
+.clean-section-head { display: flex; align-items: center; min-height: 24px; margin-bottom: 8px; }
+.clean-section-hint { flex: 1 1 auto; min-width: 0; margin: 0 12px 0 10px; color: var(--ink-2); font-size: var(--text-sm); }
+.clean-section-size { flex: none; margin-right: 40px; font-weight: 600; }
+.clean-section .notice { margin-bottom: 8px; }
+
+.clean-rules, .clean-skipped, .clean-facts { overflow: hidden; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); }
+.clean-rule + .clean-rule, .clean-skipped-row + .clean-skipped-row, .clean-fact + .clean-fact { border-top: 1px solid var(--hairline); }
+.clean-rule-line { display: flex; align-items: center; padding-right: 8px; }
+.clean-rule-head { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; min-height: 50px; padding: 7px 8px 7px 14px; border: 0; background: transparent; text-align: left; }
+.clean-rule-head:focus-visible { outline-offset: -3px; border-radius: var(--r-control); }
+.clean-rule-head > .icon { flex: none; margin-right: 10px; color: var(--ink-2); transition: transform var(--normal) var(--ease); }
+.clean-rule-head[aria-expanded="true"] > .icon { transform: rotate(90deg); }
+.clean-rule-text { display: block; flex: 1 1 auto; min-width: 0; }
+.clean-rule-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.clean-rule-count { margin-left: 8px; font-weight: 400; font-size: var(--text-sm); color: var(--ink-2); }
+.clean-rule-back { display: block; font-size: var(--text-sm); color: var(--ink-2); overflow-wrap: anywhere; }
+.clean-rule-size { flex: none; margin-left: 16px; font-weight: 600; }
+.clean-keep { color: var(--ink-2); }
+.clean-warning { display: flex; padding: 0 16px 10px 36px; font-size: var(--text-sm); }
+.clean-warning .icon { flex: none; margin: 1px 6px 0 0; color: var(--medium-ink); }
+.clean-warning-high .icon { color: var(--high-ink); }
+.clean-paths { padding: 0 8px 8px 36px; }
+.clean-paths > .btn { margin: 4px 0 0 -10px; }
+.clean-path { display: flex; align-items: center; min-height: 26px; font-size: var(--text-sm); color: var(--ink-2); }
+.clean-path .path { flex: 1 1 auto; }
+.clean-path .path-base { color: var(--ink); }
+.clean-bytes { flex: none; margin: 0 8px 0 16px; }
+
+.clean-pinned { flex: none; padding: 2px 28px 16px; }
+.clean-pinned > * + * { margin-top: 12px; }
+.clean-pinned .notice { padding: 8px 12px; }
+.clean-phrase p { margin-bottom: 8px; color: var(--ink-2); }
+.clean-phrase strong { color: var(--ink); -webkit-user-select: text; user-select: text; }
+.sheet-footer .clean-trial { margin-right: auto; margin-left: -6px; padding: 0 14px; }
+
+.clean-working { padding: 20px 0 12px; }
+.clean-working p { margin-top: 16px; color: var(--ink-2); }
+.clean-facts { margin: 0; }
+.clean-fact { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 6px 16px; }
+.clean-fact dt small { margin-left: 8px; font-size: var(--text-sm); color: var(--ink-2); }
+.clean-fact dd { margin: 0; font-weight: 600; }
+.clean-fade > .notice { margin-bottom: 12px; }
+.clean-fade > .clean-section { margin-top: var(--s6); }
+.clean-explain { margin: 10px 4px 0; font-size: var(--text-sm); color: var(--ink-2); }
+.clean-skipped-row { padding: 9px 16px; font-size: var(--text-sm); }
+.clean-skipped-row > span:last-child { color: var(--ink-2); overflow-wrap: anywhere; }
+.clean-skipped-row .path { font-size: var(--text-md); }
+.clean-fade { animation: clean-in var(--normal) var(--ease); }
+@keyframes clean-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .clean-fade { animation-name: clean-fade; } }
+@keyframes clean-fade { from { opacity: 0; } to { opacity: 1; } }

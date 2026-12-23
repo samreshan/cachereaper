@@ -50,6 +50,39 @@ pub struct Config {
     pub quarantine_retention_days: Option<u32>,
     pub profiles: Vec<ScanProfile>,
     pub last_profile_id: Option<String>,
+    /// Light, dark, or whatever the system is set to.
+    pub theme: Theme,
+}
+
+/// How the window is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// `None` for anything that is not a theme.
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "system" => Some(Theme::System),
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        }
+    }
+}
+
+/// Not derived: a config is parsed as a whole, so a derived reader would answer
+/// a theme it does not know by throwing away every other setting in the file.
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().and_then(Theme::from_id).unwrap_or_default())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,6 +115,7 @@ impl Default for Config {
             quarantine_retention_days: Some(30),
             profiles: Vec::new(),
             last_profile_id: None,
+            theme: Theme::System,
         }
     }
 }
@@ -490,6 +524,49 @@ mod tests {
         let path = dir.join("config.json");
         save_to(&config, &path).unwrap();
         assert_eq!(load_from(&path).quarantine_retention_days, None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn theme_follows_the_system_until_chosen_and_round_trips() {
+        assert_eq!(Config::default().theme, Theme::System);
+        let dir = fixture();
+        let path = dir.join("config.json");
+
+        for (theme, name) in [
+            (Theme::System, "system"),
+            (Theme::Light, "light"),
+            (Theme::Dark, "dark"),
+        ] {
+            let written = Config {
+                theme,
+                ..Config::default()
+            };
+            save_to(&written, &path).unwrap();
+            assert_eq!(load_from(&path).theme, theme);
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(raw.contains(&format!("\"theme\": \"{name}\"")), "{raw}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A config is parsed whole, so one bad theme must not throw away profiles
+    /// and permission answers with it.
+    #[test]
+    fn an_absent_or_unknown_theme_is_system_and_keeps_the_rest() {
+        let dir = fixture();
+        let path = dir.join("config.json");
+        for theme in [
+            "",
+            r#", "theme": "sepia""#,
+            r#", "theme": 7"#,
+            r#", "theme": null"#,
+        ] {
+            std::fs::write(&path, format!(r#"{{"seen_onboarding": true{theme}}}"#)).unwrap();
+            let read = load_from(&path);
+            assert_eq!(read.theme, Theme::System, "{theme}");
+            assert!(read.seen_onboarding, "{theme} cost the user their settings");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

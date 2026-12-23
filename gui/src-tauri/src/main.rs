@@ -22,6 +22,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chrome;
 mod trash;
 mod watcher;
 
@@ -29,7 +30,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use cachereaper_core::access::{self, AccessState, SettingsPane};
-use cachereaper_core::config::{self, Config, ScanProfile};
+use cachereaper_core::config::{self, Config, ScanProfile, Theme};
 use cachereaper_core::guard::{home, is_within, Target};
 use cachereaper_core::rules::{all_findings_excluding, marker_vocabulary};
 use cachereaper_core::{
@@ -37,12 +38,13 @@ use cachereaper_core::{
     analyze_with_cache, append_advanced_insights, build_insights, clear_history, compile_filter,
     delete_receipt, expire_quarantine, filter_insights, forecast_snapshots, generate_cleanup_plan,
     list_quarantine, list_snapshots, persist_snapshot, purge, quarantine_file, read_history,
-    restore_quarantine, scan_with_options_progress, trash_duplicate_with, ActionHistoryEntry,
-    AnalysisSummary, ApplicationCatalog, CancellationToken, CleanupPlan, DuplicateGroup,
-    ExpiryRequest, FilterAst, GrowthReport, HashCache, Insight, IntelligenceSummary, LocalAiStatus,
-    MediaAnalysis, OffloadStatus, PlanPolicy, PurgeResult, QuarantineEvidence, QuarantineRecord,
-    Receipt, ScanError, ScanMode, ScanOptions, ScanSnapshot, TrashRecord, NONE, PROJECT_MARKERS,
-    SCAN_SCHEMA, VAULT_NAME,
+    restore_quarantine, scan_with_options_progress, trash_duplicate_with, withhold_uncleanable,
+    ActionHistoryEntry, AnalysisSummary, ApplicationCatalog, CancellationToken, CleanupPlan,
+    CompactTree, DuplicateGroup, ExpiryRequest, FilterAst, FindingPayload, GrowthReport, HashCache,
+    Insight, IntelligenceSummary, LocalAiStatus, MapFile, MediaAnalysis, NodePayload,
+    OffloadStatus, PlanPolicy, PurgeResult, QuarantineEvidence, QuarantineRecord, Receipt,
+    ScanError, ScanMode, ScanOptions, ScanSnapshot, TrashRecord, PROJECT_MARKERS, SCAN_SCHEMA,
+    VAULT_NAME,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
@@ -122,22 +124,6 @@ fn remember(app: &tauri::AppHandle, id: &str, state: AccessState) {
 }
 
 #[derive(Serialize)]
-struct NodePayload {
-    n: String,
-    p: i64,
-    c: Vec<u32>,
-    s: u64,
-    o: u64,
-    f: u64,
-    m: i64,
-    u: bool,
-    t: Option<String>,
-    r: Option<String>,
-    g: Option<String>,
-    x: String,
-}
-
-#[derive(Serialize)]
 struct Stats {
     dirs: u64,
     files: u64,
@@ -172,20 +158,8 @@ struct ScanPayload {
     growth: Option<GrowthReport>,
     snapshot_saved: bool,
     change_monitoring: bool,
+    map_files: Vec<MapFile>,
     nodes: Vec<NodePayload>,
-}
-
-#[derive(Serialize)]
-struct FindingPayload {
-    node_id: u32,
-    rule_id: String,
-    tier: String,
-    label: String,
-    regen: String,
-    warning: String,
-    source: String,
-    reclaimable_size: u64,
-    path: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -541,55 +515,17 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
     });
     let excluded_rules: std::collections::HashSet<String> = excluded_rules.into_iter().collect();
     let findings = all_findings_excluding(&tree, false, &excluded_rules);
-    let by_node: std::collections::HashMap<u32, &cachereaper_core::Finding> =
-        findings.iter().map(|f| (f.node, f)).collect();
-
-    let nodes = tree
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(idx, n)| {
-            let hit = by_node.get(&(idx as u32));
-            NodePayload {
-                n: n.name.clone(),
-                p: if n.parent == NONE {
-                    -1
-                } else {
-                    n.parent as i64
-                },
-                c: n.children.clone(),
-                s: n.total_size,
-                o: n.own_size,
-                f: n.total_files,
-                m: n.newest_mtime,
-                u: n.unreadable,
-                t: hit.map(|h| h.tier.clone()),
-                r: hit.map(|h| h.rule_id.clone()),
-                g: hit.map(|h| h.regen.clone()),
-                x: match n.state {
-                    cachereaper_core::NodeState::Readable => "readable",
-                    cachereaper_core::NodeState::Unreadable => "unreadable",
-                    cachereaper_core::NodeState::Excluded => "excluded",
-                }
-                .to_string(),
-            }
-        })
-        .collect();
-
-    let finding_payload = findings
-        .iter()
-        .map(|finding| FindingPayload {
-            node_id: finding.node,
-            rule_id: finding.rule_id.clone(),
-            tier: finding.tier.clone(),
-            label: finding.label.clone(),
-            regen: finding.regen.clone(),
-            warning: finding.warn.clone(),
-            source: finding.source.to_string(),
-            reclaimable_size: finding.size,
-            path: finding.path.to_string_lossy().into_owned(),
-        })
-        .collect();
+    // From here on every node id is an index into the array the window receives.
+    // Findings, insights and the snapshot the planner answers from all take
+    // theirs from `compact`, so a plan can never point at a different folder.
+    let compact = CompactTree::new(&tree, findings);
+    let nodes = compact.nodes();
+    let map_files = compact.map_files();
+    let finding_payload = {
+        let allowed = allowed_roots(&session.scanned_roots.lock().unwrap());
+        let reference_roots = session.config.lock().unwrap().reference_roots.clone();
+        compact.finding_payload(&allowed, &reference_roots)
+    };
     let (volume_capacity, volume_free) = volume_stats(&tree.root_path)
         .map(|(capacity, free)| (Some(capacity), Some(free)))
         .unwrap_or((None, None));
@@ -599,7 +535,7 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
     } else {
         analyze_ownership(&tree, &catalog)
     };
-    let projects = analyze_projects(&tree, &findings);
+    let projects = analyze_projects(&tree, compact.findings());
     let forecast = match list_snapshots() {
         Ok(snapshots) => forecast_snapshots(
             &snapshots,
@@ -621,7 +557,8 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
         projects,
         forecast,
     };
-    let mut insights = build_insights(&findings, &analysis);
+    let mut insights = build_insights(compact.findings(), &analysis);
+    withhold_uncleanable(&mut insights, &finding_payload);
     append_advanced_insights(&mut insights, &media, &intelligence);
     *session.insight_snapshot.lock().unwrap() = Some(InsightSnapshot {
         scan_id: scan_id.clone(),
@@ -672,6 +609,7 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
         growth,
         snapshot_saved,
         change_monitoring,
+        map_files,
         nodes,
     })
 }
@@ -1241,6 +1179,31 @@ fn config_get(app: tauri::AppHandle) -> Config {
         .unwrap_or_default()
 }
 
+/// Remember the theme and redraw the native parts of the window in it.
+#[tauri::command]
+fn set_theme(app: tauri::AppHandle, theme: String) -> Result<Config, String> {
+    let theme = Theme::from_id(&theme).ok_or_else(|| format!("unknown theme: {theme}"))?;
+    let session = app
+        .try_state::<Session>()
+        .ok_or_else(|| "no session".to_string())?;
+    let config = {
+        let mut saved = session.config.lock().unwrap();
+        let mut candidate = saved.clone();
+        candidate.theme = theme;
+        config::save(&candidate).map_err(|error| error.to_string())?;
+        *saved = candidate.clone();
+        candidate
+    };
+    chrome::apply_theme(&app, theme);
+    Ok(config)
+}
+
+/// What the system draws behind the page, so the page knows what to leave clear.
+#[tauri::command]
+fn window_chrome(chrome: tauri::State<'_, chrome::WindowChrome>) -> chrome::WindowChrome {
+    *chrome
+}
+
 #[tauri::command]
 fn quarantine_retention_set(app: tauri::AppHandle, days: Option<u32>) -> Result<Config, String> {
     let session = app
@@ -1509,19 +1472,15 @@ fn set_seen_onboarding(app: tauri::AppHandle, seen: bool) -> Result<(), String> 
 
 #[tauri::command]
 fn reveal(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    // The same confinement the delete path uses: $HOME plus the roots actually
-    // scanned this session. The frontend only ever hands back paths out of the
-    // tree it was given, so this costs nothing in practice — it just stops this
-    // command from being a wider door into the filesystem than `delete_targets`.
+    // Home plus the roots actually scanned this session. That is wider than what
+    // `delete_targets` accepts in one case, a scan of the whole disk, where
+    // showing a large file in Finder is all the app offers to do with it.
     let path = PathBuf::from(path);
     let extra = app
         .try_state::<Session>()
         .map(|s| s.scanned_roots.lock().unwrap().clone())
         .unwrap_or_default();
-    if !allowed_roots(&extra)
-        .iter()
-        .any(|root| is_within(&path, root))
-    {
+    if !is_within(&path, &home()) && !extra.iter().any(|root| is_within(&path, root)) {
         return Err("outside allowed roots".to_string());
     }
 
@@ -1774,6 +1733,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Session::load())
+        .setup(|app| {
+            let theme = app.state::<Session>().config.lock().unwrap().theme;
+            let chrome = chrome::open_main_window(app.handle(), theme)?;
+            app.manage(chrome);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scan_request,
             cancel_scan,
@@ -1795,6 +1760,8 @@ fn main() {
             full_disk_status,
             open_privacy_settings,
             config_get,
+            set_theme,
+            window_chrome,
             quarantine_retention_set,
             profile_list,
             rule_ids,

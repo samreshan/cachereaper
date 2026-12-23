@@ -2,79 +2,110 @@
 # Install the cachereaper desktop app into /Applications.
 #
 #   ./install.sh                 # latest release
-#   ./install.sh v1.1.1          # a specific tag
+#   ./install.sh v2.1.0          # a specific tag
 #   DEST=~/Applications ./install.sh
 #
-# For the first install. After that the app updates itself: it checks on launch
-# and offers what it finds, and an update it downloads is never quarantined, so
-# none of what follows applies to one.
+# For the first install. After that the app updates itself.
 #
-# Why this exists.
+# From 3.0 the app is signed with an Apple Developer ID and notarized. This
+# script checks both, and that the signature is cachereaper's own, before
+# anything reaches /Applications. If a check fails it stops and leaves the copy
+# you already have alone. It does not touch the quarantine flag.
 #
-# The app is signed ad-hoc, not with an Apple Developer ID, because a Developer
-# ID needs a paid Apple Developer Program membership. macOS attaches a quarantine
-# flag to anything a browser downloads, and Gatekeeper refuses to launch a
-# quarantined app that has no Developer ID. Until macOS 14 you could get past
-# that by right-clicking the app and choosing Open. macOS 15 removed that path:
-# the only click-through left is System Settings > Privacy & Security > Open
-# Anyway, after a failed launch.
-#
-# So this script downloads with curl and clears the quarantine flag before the
-# app is ever launched, which is the same decision you would be making in that
-# settings pane, made once and up front.
-#
-# It is doing exactly one privileged thing, on one path, and you can read it.
-# If you would rather not run it: drag the app out of the .dmg yourself and run
-#   xattr -dr com.apple.quarantine /Applications/cachereaper.app
-# or build from source with ./gui/release.sh, which is never quarantined.
+# Releases before 3.0 were signed ad-hoc, so there is no publisher to check and
+# Gatekeeper blocks a quarantined copy. For those versions only, the script says
+# so and clears the quarantine flag on the one app it installed.
 
 set -euo pipefail
 
 REPO="samreshan/cachereaper"
+TEAM="AUH83H2T7V"
 TAG="${1:-latest}"
 DEST="${DEST:-/Applications}"
 APP="cachereaper.app"
+ASSET="cachereaper-macos-universal.dmg"
 
-[ "$(uname -s)" = "Darwin" ] || { echo "macOS only — the CLI works everywhere: see the README" >&2; exit 1; }
-command -v curl >/dev/null || { echo "curl not found" >&2; exit 1; }
+die() { echo "error: $*" >&2; exit 1; }
+
+[ "$(uname -s)" = "Darwin" ] || die "macOS only. The CLI works everywhere: see the README"
+command -v curl >/dev/null || die "curl not found"
 
 if [ "$TAG" = "latest" ]; then
-  URL="https://github.com/$REPO/releases/latest/download"
-  # The filename carries the version, so read it back out of the redirect
-  # rather than guessing.
-  VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed 's|.*/v||')
-else
-  URL="https://github.com/$REPO/releases/download/$TAG"
-  VERSION="${TAG#v}"
+  # Resolved to a real tag first, so the version checked below is the version
+  # downloaded even if a release is published in between.
+  TAG="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")"
+  TAG="${TAG##*/}"
 fi
-DMG="cachereaper_${VERSION}_universal.dmg"
+case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+VERSION="${TAG#v}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]+)?$ ]] || die "not a release tag: $TAG"
+MAJOR="${VERSION%%.*}"
+URL="https://github.com/$REPO/releases/download/$TAG"
 
 TMP="$(mktemp -d)"
 MNT="$TMP/mnt"
+STAGED=""
 cleanup() {
-  [ -d "$MNT" ] && hdiutil detach "$MNT" -quiet 2>/dev/null || true
-  rm -rf "$TMP"
+  hdiutil detach "$MNT" -quiet 2>/dev/null || true
+  [ -z "$STAGED" ] || rm -rf "$STAGED"
+  # rmdir, not rm -rf, on the mount point: it only succeeds once it is empty.
+  if [ ! -d "$MNT" ] || rmdir "$MNT" 2>/dev/null; then rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
 
-echo "downloading $DMG"
-curl -fL --progress-bar -o "$TMP/$DMG" "$URL/$DMG"
+echo "downloading cachereaper $VERSION"
+# 1.2 and earlier put the version in the file name.
+if ! curl -fL --progress-bar -o "$TMP/$ASSET" "$URL/$ASSET"; then
+  OLD="cachereaper_${VERSION}_universal.dmg"
+  echo "trying the older file name, $OLD"
+  curl -fL --progress-bar -o "$TMP/$ASSET" "$URL/$OLD" || die "no macOS download for $TAG"
+fi
 
-echo "mounting"
 mkdir -p "$MNT"
-hdiutil attach "$TMP/$DMG" -nobrowse -quiet -mountpoint "$MNT"
-[ -d "$MNT/$APP" ] || { echo "no $APP inside the disk image" >&2; exit 1; }
+hdiutil attach "$TMP/$ASSET" -readonly -nobrowse -noautoopen -quiet -mountpoint "$MNT"
+[ -d "$MNT/$APP" ] || die "no $APP inside the disk image"
+
+echo "checking the signature"
+if [ "$MAJOR" -ge 3 ]; then
+  codesign --verify --deep --strict "$MNT/$APP" || die "the signature does not verify. Nothing was installed"
+  INFO="$(codesign --display --verbose=2 "$MNT/$APP" 2>&1)"
+  if ! grep -q '^Authority=Developer ID Application:' <<<"$INFO" \
+     || ! grep -qx "TeamIdentifier=$TEAM" <<<"$INFO"; then
+    die "this app is not signed by cachereaper's developer. Nothing was installed"
+  fi
+  # The verdict is matched by name because spctl accepts everything on a Mac
+  # where Gatekeeper is switched off.
+  VERDICT="$(spctl --assess --type execute --verbose=4 "$MNT/$APP" 2>&1)" || true
+  if ! grep -qx 'source=Notarized Developer ID' <<<"$VERDICT"; then
+    echo "$VERDICT" >&2
+    die "macOS does not accept this app as notarized. Nothing was installed"
+  fi
+  echo "signed with Developer ID and notarized by Apple"
+else
+  echo "cachereaper $VERSION is from before 3.0 and is not notarized, so macOS cannot"
+  echo "confirm who made it. Its quarantine flag will be cleared so that it can open."
+fi
+
+# Copied next to the destination first, so a failed copy never costs you the
+# version that was already there.
+mkdir -p "$DEST"
+STAGED="$(mktemp -d "$DEST/.cachereaper-install.XXXXXX")"
+echo "copying to $DEST"
+ditto "$MNT/$APP" "$STAGED/$APP"
+if [ "$MAJOR" -ge 3 ]; then
+  codesign --verify --deep --strict "$STAGED/$APP" || die "the copy does not verify. Nothing was replaced"
+else
+  xattr -dr com.apple.quarantine "$STAGED/$APP" 2>/dev/null || true
+fi
 
 if [ -e "$DEST/$APP" ]; then
   echo "replacing the copy already in $DEST"
-  rm -rf "$DEST/$APP"
+  mv "$DEST/$APP" "$STAGED/previous.app"
 fi
-
-echo "copying to $DEST"
-cp -R "$MNT/$APP" "$DEST/$APP"
-
-# The point of the whole script.
-xattr -dr com.apple.quarantine "$DEST/$APP" 2>/dev/null || true
+if ! mv "$STAGED/$APP" "$DEST/$APP"; then
+  [ ! -e "$STAGED/previous.app" ] || mv "$STAGED/previous.app" "$DEST/$APP"
+  die "could not move the app into $DEST"
+fi
 
 echo
 echo "  installed $DEST/$APP ($VERSION)"

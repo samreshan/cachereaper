@@ -16,6 +16,7 @@ pub mod intelligence;
 pub mod media;
 pub mod mode;
 pub mod offload;
+pub mod payload;
 pub mod plan;
 pub mod proven;
 pub mod purge;
@@ -35,7 +36,7 @@ pub use ai::{run_local_model, LocalModelRuntime};
 pub use analysis::{
     analyze, analyze_with_cache, AnalysisSummary, CategorySummary, DuplicateGroup, FileInsight,
 };
-pub use config::{Config, ScanProfile};
+pub use config::{Config, ScanProfile, Theme};
 pub use guard::{path_is_protected, validate_for_delete, Target};
 pub use history::{
     action_history, clear_history, delete_receipt, read_history, ActionHistoryEntry,
@@ -65,11 +66,14 @@ pub use offload::{
 };
 #[cfg(feature = "offload-connectors")]
 pub use offload::{validate_offload_receipt, OffloadConnector, OffloadReceipt};
+pub use payload::{
+    withhold_uncleanable, CompactTree, FindingPayload, MapFile, NodePayload, MAX_MAP_FILES,
+};
 pub use plan::{
     generate_cleanup_plan, CleanupPlan, PlanAction, PlanActionKind, PlanPolicy, RebuildCost,
     ReclaimTiming,
 };
-pub use purge::{allowed_roots, purge, PurgeResult};
+pub use purge::{allowed_roots, can_clean, purge, PurgeResult};
 pub use quarantine::{
     expire_quarantine, list_quarantine, quarantine_file, restore_quarantine, ExpiryRequest,
     QuarantineEvidence, QuarantineRecord, VAULT_NAME,
