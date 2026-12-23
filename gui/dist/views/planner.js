@@ -215,8 +215,8 @@ export default {
       ui.fill(body, ui.errorState({ title: "The scan did not finish", message: s.scanError, action: ui.button({ label: "Try again", variant: "primary", onClick: () => scan.start() }) }));
     } else {
       ui.fill(body, ui.emptyState({
-        icon: "planner", title: "Scan first, then plan", message: "A plan is made from what a scan finds. Nothing is cleaned until you review it.",
-        action: ui.button({ label: "Scan", variant: "primary", size: "lg", onClick: () => scan.start() }),
+        pet: true, title: "Scan first, then plan", message: "A plan is made from what a scan finds. Nothing is cleaned until you review it.",
+        action: ui.button({ label: "Scan", variant: "brand", size: "lg", onClick: () => scan.start() }),
       }));
     }
   },

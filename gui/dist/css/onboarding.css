@@ -4,8 +4,9 @@
 .onboarding-step { animation: onboarding-in var(--slow) var(--ease); }
 @keyframes onboarding-in { from { transform: translateY(6px); } to { transform: none; } }
 .onboarding-head { text-align: center; }
-.onboarding-mark { display: block; margin: 0 auto 18px; image-rendering: pixelated; }
+.onboarding-mark { display: flex; justify-content: center; margin-bottom: 22px; }
 .onboarding-title { outline: none; font: 700 26px / 1.15 var(--font-display); letter-spacing: -0.022em; }
+.onboarding-title em { font-style: normal; color: var(--brand-ink); }
 .onboarding-head p { max-width: 400px; margin: 8px auto 0; color: var(--ink-2); }
 .onboarding-back { margin-right: auto; }
 

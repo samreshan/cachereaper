@@ -4,11 +4,13 @@
 // the phrase and the targets are worked out again at the moment of the click,
 // `delete_targets` gets exactly { targets }, every skipped item is shown with
 // its reason, and the same place is scanned again afterwards.
+import { pet } from "../core/brand.js";
 import { howBack } from "../core/groups.js";
 import { errorText } from "../core/ipc.js";
 
 const TIER_ORDER = ["high", "medium", "low"];
 const PATHS_PER_PAGE = 100;
+const REAP_MS = 1400; // a little longer than one reap
 
 const sentence = (text) => { const value = String(text || "").trim(); return value ? value.charAt(0).toUpperCase() + value.slice(1) : ""; };
 
@@ -301,7 +303,18 @@ function run(ctx) {
     const freeAfter = receipt?.summary?.free_after;
     const fact = (label, value, hint) => h("div", { class: "clean-fact" }, h("dt", null, label, hint && h("small", null, hint)), h("dd", { class: "tabular" }, value));
 
-    head(cleaned ? `${human(result.freed)} cleaned` : "Nothing was cleaned",
+    // The full stop to the work: he reaps once, then hops. Only for a clean that
+    // ended well, and the dialog keeps a plain name.
+    const well = cleaned && !result.audit_error;
+    if (well) {
+      const reaper = pet({ size: 48 });
+      box.el.querySelector(".sheet-header").append(h("div", { class: "clean-pet" }, reaper.el));
+      reaper.reap();
+      setTimeout(() => reaper.setMood("happy", { once: true }), REAP_MS);
+    }
+    box.el.removeAttribute("aria-labelledby");
+    box.el.setAttribute("aria-label", cleaned ? `${human(result.freed)} cleaned` : "Nothing was cleaned");
+    head(well ? `${human(result.freed)} laid to rest` : cleaned ? `${human(result.freed)} cleaned` : "Nothing was cleaned",
       cleaned ? (lines.length ? `${items ? plural(items, "item") : "Something"} ${items > 1 ? "were" : "was"} left alone.` : "Everything you chose was removed.") : "Your files are as they were.");
     fill(box.body, h("div", { class: "clean-fade" },
       result.audit_error && ui.notice({ tone: "error", text: `The receipt is not complete, so cleaning stopped: ${result.audit_error}` }),

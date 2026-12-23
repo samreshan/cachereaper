@@ -123,12 +123,12 @@ function createView(id) {
         const message = s.payload
           ? "The last scan only looked for known caches. Run a full scan to list files. It reads names, sizes and dates, not contents."
           : `${copy.blurb} Scan to see them.`;
-        state(ui.emptyState({ icon: id, title: copy.title, message, action: ui.button({ label: "Scan", variant: "primary", size: "lg", onClick: () => scan.start({ mode: "whole" }) }) }));
+        state(ui.emptyState({ pet: true, title: copy.title, message, action: ui.button({ label: "Scan", variant: "brand", size: "lg", onClick: () => scan.start({ mode: "whole" }) }) }));
         return;
       }
       this.files = (copy.source(s.payload.analysis) || []).map((file) => ({ ...file, haystack: `${file.name} ${tildify(file.path, s.homePath)}`.toLowerCase() }));
       if (!this.files.length) {
-        state(ui.emptyState({ icon: id, title: copy.emptyTitle, message: copy.emptyMessage }));
+        state(ui.emptyState({ pet: true, title: copy.emptyTitle, message: copy.emptyMessage }));
         return;
       }
       this.shown = s.payload;

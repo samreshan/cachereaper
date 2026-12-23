@@ -90,8 +90,8 @@ const createView = (id) => ({
       center(ui.errorState({ title: "The scan did not finish", message: s.scanError, action: ui.button({ label: "Try again", variant: "primary", onClick: () => scan.rescan() }) }));
     } else if (!s.payload) {
       center(ui.emptyState({
-        icon: this.info.icon, title: this.info.title, message: `${this.info.blurb} Scan to see what is here. Nothing is removed until you say so.`,
-        action: ui.button({ label: "Scan home folder", variant: "primary", size: "lg", onClick: () => scan.start({ scope: scan.SCOPES.home() }) }),
+        pet: true, title: this.info.title, message: `${this.info.blurb} Scan to see what is here. Nothing is removed until you say so.`,
+        action: ui.button({ label: "Scan home folder", variant: "brand", size: "lg", onClick: () => scan.start({ scope: scan.SCOPES.home() }) }),
       }));
     } else {
       this.build();
@@ -254,7 +254,7 @@ const createView = (id) => ({
     this.readSelection();
     this.list.setItems(rows);
     if (rows.length) ui.fill(this.nothing);
-    else if (!this.findings.length) ui.fill(this.nothing, ui.emptyState({ icon: "check-circle", title: "Nothing to clean here", message: "The last scan found nothing in this section." }));
+    else if (!this.findings.length) ui.fill(this.nothing, ui.emptyState({ pet: true, title: "No ghosts here", message: "The last scan found nothing to clean in this section." }));
     else {
       ui.fill(this.nothing, ui.emptyState({
         compact: true, icon: "search", title: "No matches", message: query ? `Nothing here matches “${query}”.` : "Nothing in this category.",

@@ -43,26 +43,33 @@
   --toolbar-height: 52px;
   --page-inset: 32px;
 
-  /* surfaces */
-  --bg: #f5f5f7;
+  /* surfaces. Neutrals lean slightly towards the reaper's red */
+  --bg: #faf7f6;
   --surface: #ffffff;
-  --surface-hover: #fafafb;
-  --surface-sunken: #ececef;
-  --fill: rgba(60, 60, 67, 0.08);
-  --fill-hover: rgba(60, 60, 67, 0.12);
-  --fill-press: rgba(60, 60, 67, 0.18);
-  --hairline: rgba(0, 0, 0, 0.09);
-  --hairline-strong: rgba(0, 0, 0, 0.16);
+  --surface-hover: #fdfaf9;
+  --surface-sunken: #f4efee;
+  --fill: rgba(76, 54, 50, 0.08);
+  --fill-hover: rgba(76, 54, 50, 0.12);
+  --fill-press: rgba(76, 54, 50, 0.18);
+  --hairline: rgba(35, 15, 12, 0.1);
+  --hairline-strong: rgba(35, 15, 12, 0.17);
 
   /* ink */
-  --ink: #1d1d1f;
-  --ink-2: #636368;
-  --ink-3: #8a8a90;
+  --ink: #231a19;
+  --ink-2: #685d5b;
+  --ink-3: #8f8482;
   --ink-inverse: #ffffff;
 
+  /* the reaper's red: the logo, one main button per section, the selected
+     sidebar icon, text selection. Never data: there red is a risk tier */
+  --brand: #d81a1c;
+  --brand-hover: #c4171a;
+  --brand-ink: #cf1b1d;
+  --selection: rgba(216, 26, 28, 0.2);
+
   /* primary button */
-  --primary: #1d1d1f;
-  --primary-hover: #333336;
+  --primary: #231a19;
+  --primary-hover: #3b302e;
   --primary-ink: #ffffff;
 
   /* selection and focus only */
@@ -83,19 +90,20 @@
   --high-soft: rgba(224, 56, 62, 0.11);
 
   /* capacity bar, neutral parts */
-  --meter-track: rgba(60, 60, 67, 0.12);
-  --meter-used: #8d8d93;
-  --meter-used-soft: #c3c3c8;
+  --meter-track: rgba(76, 54, 50, 0.12);
+  --meter-used: #928988;
+  --meter-used-soft: #c9c1bf;
 
   /* glass */
-  --glass-fill: rgba(255, 255, 255, 0.66);
-  --glass-thick-fill: rgba(250, 250, 252, 0.88);
-  --glass-solid: #fbfbfc;
+  --glass-fill: rgba(255, 253, 252, 0.66);
+  --glass-thick-fill: rgba(252, 249, 248, 0.88);
+  --sheet-fill: rgba(252, 249, 248, 0.96);
+  --glass-solid: #fdfaf9;
   --glass-edge: rgba(255, 255, 255, 0.95);
   --glass-line: rgba(0, 0, 0, 0.09);
   --glass-blur: blur(28px) saturate(180%);
-  --sidebar-fill: rgba(255, 255, 255, 0.62);
-  --scrim: rgba(20, 20, 24, 0.26);
+  --sidebar-fill: rgba(255, 252, 251, 0.62);
+  --scrim: rgba(28, 18, 17, 0.27);
 
   /* shadow */
   --shadow-card: 0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04);
@@ -115,24 +123,28 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #1b1b1d;
-  --surface: #262629;
-  --surface-hover: #2b2b2f;
-  --surface-sunken: #141416;
-  --fill: rgba(235, 235, 245, 0.09);
-  --fill-hover: rgba(235, 235, 245, 0.14);
-  --fill-press: rgba(235, 235, 245, 0.2);
-  --hairline: rgba(255, 255, 255, 0.09);
-  --hairline-strong: rgba(255, 255, 255, 0.18);
+  --bg: #1c1819;
+  --surface: #282223;
+  --surface-hover: #2e2728;
+  --surface-sunken: #151112;
+  --fill: rgba(248, 236, 232, 0.09);
+  --fill-hover: rgba(248, 236, 232, 0.14);
+  --fill-press: rgba(248, 236, 232, 0.2);
+  --hairline: rgba(255, 244, 240, 0.09);
+  --hairline-strong: rgba(255, 244, 240, 0.18);
 
-  --ink: #f5f5f7;
-  --ink-2: #a5a5ac;
-  --ink-3: #7d7d85;
-  --ink-inverse: #1d1d1f;
+  --ink: #f8f1ec;
+  --ink-2: #ada19e;
+  --ink-3: #877b79;
+  --ink-inverse: #231a19;
 
-  --primary: #f5f5f7;
+  --brand-hover: #e42527;
+  --brand-ink: #ff625a;
+  --selection: rgba(255, 90, 82, 0.34);
+
+  --primary: #f8f1ec;
   --primary-hover: #ffffff;
-  --primary-ink: #1d1d1f;
+  --primary-ink: #231a19;
 
   --blue: #0a84ff;
   --blue-ink: #55abff;
@@ -149,16 +161,17 @@
   --high-ink: #ff8285;
   --high-soft: rgba(240, 74, 79, 0.18);
 
-  --meter-track: rgba(235, 235, 245, 0.11);
-  --meter-used: #85858c;
-  --meter-used-soft: #55555b;
+  --meter-track: rgba(248, 236, 232, 0.11);
+  --meter-used: #8a8180;
+  --meter-used-soft: #595150;
 
-  --glass-fill: rgba(50, 50, 54, 0.62);
-  --glass-thick-fill: rgba(42, 42, 45, 0.88);
-  --glass-solid: #303034;
+  --glass-fill: rgba(54, 48, 49, 0.62);
+  --glass-thick-fill: rgba(45, 39, 40, 0.88);
+  --sheet-fill: rgba(45, 39, 40, 0.96);
+  --glass-solid: #332d2e;
   --glass-edge: rgba(255, 255, 255, 0.17);
   --glass-line: rgba(255, 255, 255, 0.1);
-  --sidebar-fill: rgba(58, 58, 63, 0.5);
+  --sidebar-fill: rgba(62, 55, 56, 0.5);
   --scrim: rgba(0, 0, 0, 0.46);
 
   --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 1px 2px rgba(0, 0, 0, 0.2);
@@ -184,6 +197,7 @@
     --glass-blur: none;
     --glass-fill: var(--glass-solid);
     --glass-thick-fill: var(--glass-solid);
+    --sheet-fill: var(--glass-solid);
     --sidebar-fill: var(--glass-solid);
   }
 }
@@ -191,22 +205,24 @@
 @media (prefers-contrast: more) {
   :root {
     --focus: #0067d9;
-    --ink-2: #3f3f43;
-    --ink-3: #55555a;
+    --ink-2: #443a38;
+    --ink-3: #5a4f4d;
     --hairline: rgba(0, 0, 0, 0.4);
     --glass-line: rgba(0, 0, 0, 0.5);
     --glass-fill: var(--glass-solid);
     --glass-thick-fill: var(--glass-solid);
+    --sheet-fill: var(--glass-solid);
     --sidebar-fill: var(--glass-solid);
   }
   :root[data-theme="dark"] {
     --focus: #409cff;
-    --ink-2: #d2d2d8;
-    --ink-3: #b8b8bf;
+    --ink-2: #d9cfcc;
+    --ink-3: #c0b5b2;
     --hairline: rgba(255, 255, 255, 0.45);
     --glass-line: rgba(255, 255, 255, 0.55);
     --glass-fill: var(--glass-solid);
     --glass-thick-fill: var(--glass-solid);
+    --sheet-fill: var(--glass-solid);
     --sidebar-fill: var(--glass-solid);
   }
 }

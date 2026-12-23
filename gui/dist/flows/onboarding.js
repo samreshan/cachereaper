@@ -2,6 +2,7 @@
 //
 // Reading a protected folder is what makes macOS show its dialog, so
 // request_access is only ever called from a control the person just used.
+import { logo } from "../core/brand.js";
 import { errorText } from "../core/ipc.js";
 
 const WIDTH = 540;
@@ -130,8 +131,8 @@ function accessStep(ctx, view, { root, name, initial, mode = "whole", review = f
     const actions = review ? ui.button({ label: "Done", variant: "primary", disabled: busy, onClick: () => { stop(); onDone(gates); } })
       : unknown.length ? [
         ui.button({ label: "Scan without them", disabled: busy, onClick: finish }),
-        ui.button({ label: unknown.length === 1 ? `Allow ${unknown[0].label} and scan` : "Allow all and scan", variant: "primary", disabled: busy, onClick: allowAll }),
-      ] : ui.button({ label: "Scan now", variant: "primary", disabled: busy, onClick: finish });
+        ui.button({ label: unknown.length === 1 ? `Allow ${unknown[0].label} and scan` : "Allow all and scan", variant: "brand", disabled: busy, onClick: allowAll }),
+      ] : ui.button({ label: "Scan now", variant: "brand", disabled: busy, onClick: finish });
     view.show({ heading, body, actions, animate, back: back && !busy ? () => { stop(); back(); } : null });
     if (animate) return;
     const again = keep && [...view.box.body.querySelectorAll("button[aria-label]:not(:disabled)")].find((el) => el.getAttribute("aria-label") === keep);
@@ -193,12 +194,12 @@ export async function openOnboarding(ctx, { firstRun = false, review = false } =
   const point = (symbol, title, text, extra) => h("li", null, h("span", { class: "onboarding-row-icon" }, icon(symbol, 22)), h("div", null, h("strong", null, title), h("p", null, text), extra));
 
   const welcome = () => view.show({
-    heading: { mark: h("img", { class: "onboarding-mark", src: "reaper.svg", alt: "", width: "64", height: "66" }), title: "Welcome to CacheReaper", text: "See what fills your disk, and clear what you do not need." },
+    heading: { mark: h("div", { class: "onboarding-mark" }, logo({ size: 64 }).el), title: ["Your disk is full of ", h("em", null, "ghosts"), "."], text: "Old caches and leftovers from your apps. See where they are, and clear the ones you do not need." },
     body: h("ul", { class: "onboarding-points" },
       point("map", "See where the space went", "Every folder on one map, sized by what it uses."),
       point("shield", "Know what is safe", "Each item says how you get it back, or that you cannot.", h("div", { class: "onboarding-tiers" }, ["low", "medium", "high"].map(ui.tierBadge))),
       point("lock", "Stay in control", "Scanning only reads. Nothing is deleted until you confirm.")),
-    actions: [ui.button({ label: "Not now", onClick: () => view.box.close() }), ui.button({ label: "Continue", variant: "primary", onClick: scope })],
+    actions: [ui.button({ label: "Not now", onClick: () => view.box.close() }), ui.button({ label: "Continue", variant: "brand", onClick: scope })],
   });
 
   const choice = (symbol, title, detail, onClick) => h("button", { type: "button", class: "onboarding-row onboarding-choice", onclick: onClick },

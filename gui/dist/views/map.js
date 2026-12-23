@@ -1,16 +1,19 @@
 // Disk Map: the whole scan as one picture. Layout, colour, drawing and zoom
 // maths live in core/map-*.js; this file owns state, input and the DOM.
 import { mixRect, project, reveal as opacityAt, Spring, viewport } from "../core/map-camera.js";
-import { kinds, legendFor, MODES, painter } from "../core/map-color.js";
-import { blockAt, blockFor, blocksIn, cacheShares, cachesInside, canOpen, indexFiles, layoutMap, neighbour } from "../core/map-layout.js";
-import { paintMap, radiusOf, roundRect } from "../core/map-paint.js";
+import { kinds, legendFor, liftOf, MODES, painter } from "../core/map-color.js";
+import { blockAt, blockFor, blocksIn, cacheShares, cachesInside, canOpen, follow, indexFiles, layoutMap, neighbour } from "../core/map-layout.js";
+import { faceOf, paintMap, pixels, radiusOf, roundRect, writeLabel } from "../core/map-paint.js";
 
 const MODE_KEY = "cachereaper.mapColor";
 const IDLE_MS = 2000;
+const CORNER = 12; // .map-stage
+const TIP_ROOM = 210; // the tallest card, so its side does not change from tile to tile
 const DRAG_START = 5;
 const ARROWS = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 const DRAG_REGION = { "data-tauri-drag-region": "" };
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+const sharp = window.matchMedia("(prefers-contrast: more)");
 
 const readMode = () => {
   try {
@@ -32,9 +35,11 @@ export default {
     this.trail = null; // { rootPath, names }: finds the open folder again after a rescan
     this.past = [];
     this.future = [];
-    this.scene = null; // what is settled on screen: { node, layout, bitmap }
+    this.scene = null; // what is settled on screen: { node, layout, bitmap, words }
     this.motion = null; // a zoom or a fade in progress
     this.frame = 0;
+    this.marks = null; // selection and legend highlight, kept so that a hover need not redraw them
+    this.stale = true;
     this.hover = null;
     this.cursor = null; // keyboard position, a block
     this.drag = null;
@@ -77,8 +82,10 @@ export default {
     this.tipSize = h("span", { class: "tabular" });
     this.tipPath = h("div", { class: "map-tip-path" });
     this.tipMeta = h("div", { class: "map-tip-meta" });
+    this.tipDate = h("div", { class: "map-tip-meta" });
     this.tipNote = h("div", { class: "map-tip-note" });
-    this.tip = h("div", { class: "map-tip", "aria-hidden": "true" }, h("div", { class: "map-tip-head" }, this.tipName, this.tipSize), this.tipPath, this.tipMeta, this.tipNote);
+    this.tipHint = h("div", { class: "map-tip-hint" });
+    this.tip = h("div", { class: "map-tip", "aria-hidden": "true" }, h("div", { class: "map-tip-head" }, this.tipName, this.tipSize), this.tipMeta, this.tipPath, this.tipDate, this.tipNote, this.tipHint);
 
     this.foot = h("div", { class: "map-foot" }, this.legend, this.extras);
     this.map = h("div", { class: "map-frame" }, this.stage, this.foot);
@@ -120,6 +127,7 @@ export default {
     this.toolbar();
     this.sync();
     this.resize();
+    this.paintOver(); // the selection may have changed while another section was open
     if (this.payload && (params.node !== undefined || params.path)) this.showItem(params);
     if (params.perspective) this.perspective(true);
   },
@@ -185,6 +193,7 @@ export default {
     this.files = indexFiles(payload?.map_files);
     this.kindOf = kinds(nodes);
     this.shares = cacheShares(nodes);
+    this.held = new Map();
     this.claimed = [];
     nodes.forEach((node, id) => { if (node.r) this.claimed.push(id); });
     this.past = [];
@@ -246,7 +255,7 @@ export default {
     this.hudDisk.hidden = this.wholeDisk.hidden;
     this.unread.hidden = !this.payload.stats.unreadable;
     this.extras.hidden = this.wholeDisk.hidden && this.unread.hidden;
-    this.hudPath.textContent = [this.rootName(), ...tree.ancestry(this.current).slice(1).map(tree.nameOf)].slice(-3).join("  ›  ");
+    this.nameHud();
     const chain = tree.ancestry(this.current);
     this.chain = chain;
     this.crumbItems = chain.map((id, i) => ui.h("button", {
@@ -255,6 +264,22 @@ export default {
     this.fitCrumbs();
     this.progress();
     this.buildLegend();
+  },
+
+  nameHud() {
+    const { tree } = this.ctx;
+    this.hudPath.textContent = [this.rootName(), ...tree.ancestry(this.current).slice(1).map(tree.nameOf)].slice(-3).join("  ›  ");
+    this.progress();
+  },
+
+  /** What floats over the map in Perspective and must not cover a name. */
+  covered() {
+    if (!this.isPerspective()) return [];
+    // Its width follows the name of the folder that is about to be drawn.
+    this.nameHud();
+    const { offsetLeft, offsetTop, offsetWidth, offsetHeight } = this.hud;
+    const bar = { x: offsetLeft - offsetWidth / 2 - 6, y: 0, w: offsetWidth + 12, h: offsetTop + offsetHeight };
+    return this.ctx.store.state.platform === "macos" ? [{ x: 0, y: 0, w: 104, h: 44 }, bar] : [bar];
   },
 
   /** Show as many folders as fit; the middle ones move into a menu. */
@@ -345,11 +370,11 @@ export default {
   painter() {
     const { tree, theme, store } = this.ctx;
     const dark = theme.isDark();
-    const key = `${this.mode}${dark}`;
+    const key = `${this.mode}${dark}${sharp.matches}`;
     if (this.paintKey !== key || this.paintFor !== this.payload) {
       this.paintKey = key;
       this.paintFor = this.payload;
-      this.paint = painter({ mode: this.mode, dark, nodes: store.state.nodes, kindOf: this.kindOf, tierOf: tree.inheritedTier, shares: this.shares });
+      this.paint = painter({ mode: this.mode, dark, nodes: store.state.nodes, kindOf: this.kindOf, tierOf: tree.inheritedTier, shares: this.shares, sharp: sharp.matches });
     }
     return this.paint;
   },
@@ -377,9 +402,8 @@ export default {
     const bitmap = this.surface();
     const g = bitmap.getContext("2d", { alpha: false });
     g.scale(bitmap.width / w, bitmap.height / h);
-    const guarded = this.isPerspective() && this.ctx.store.state.platform === "macos";
-    paintMap(g, { layout: plan, paint: this.painter(), text: (block) => this.textOf(block), corner: guarded ? { w: 104, h: 44 } : null });
-    return { node, layout: plan, bitmap };
+    const words = paintMap(g, { layout: plan, paint: this.painter(), text: (block) => this.textOf(block), avoid: this.covered() });
+    return { node, layout: plan, bitmap, words };
   },
 
   /** The layout input is tested against: always where the map is heading. */
@@ -491,6 +515,8 @@ export default {
     this.over.classList.remove("is-moving");
     this.blit();
     this.paintOver();
+    // The card was put away for the zoom. The keyboard has no way to call it back.
+    if (this.cursor) this.placeTip(this.cursor);
   },
 
   /** Freeze what is on screen right now, so a new zoom can start from it. */
@@ -533,7 +559,8 @@ export default {
       const block = tree.covers(node, before) ? blockFor(this.layout(), nodes, before) : null;
       this.cursor = block && block.depth === 1 ? block : neighbour(this.tops(), null);
     }
-    this.say(`${node ? tree.nameOf(node) : this.rootName()}, ${format.human(tree.sizeOf(node))}`);
+    const here = `${node ? tree.nameOf(node) : this.rootName()}, ${format.human(tree.sizeOf(node))}`;
+    this.say(this.cursor ? `${here}. ${this.spoken(this.cursor)}` : here);
   },
 
   zoom(before, node) {
@@ -552,7 +579,7 @@ export default {
     if (!inward && !outward) { this.fade(from.bitmap, next); return; }
     const plan = inward ? this.layout() : next.layout;
     const block = blockFor(plan, nodes, inward ? node : before);
-    let r = block ? block.body || block : { x: full.w * 0.3, y: full.h * 0.3, w: full.w * 0.4, h: full.h * 0.4 };
+    let r = block || { x: full.w * 0.3, y: full.h * 0.3, w: full.w * 0.4, h: full.h * 0.4 };
     if (inward) r = this.onScreen(r);
     cancelAnimationFrame(this.frame);
     this.motion = {
@@ -563,8 +590,13 @@ export default {
     this.run();
   },
 
+  /** One step out. Folders that hold only the next one were passed together on the way in. */
   up() {
-    if (this.current !== 0) this.go(this.ctx.tree.parentOf(this.current));
+    if (this.current === 0) return;
+    const { store: { state: { nodes } }, tree } = this.ctx;
+    let to = tree.parentOf(this.current);
+    while (to !== 0 && follow(nodes, this.files, to).includes(this.current)) to = tree.parentOf(to);
+    this.go(to);
   },
 
   travel(from, to) {
@@ -656,7 +688,9 @@ export default {
 
   // ---- overlay: selection, hover, keyboard, drag box ---------------------------------
 
-  paintOver() {
+  /** `marks` false: only the pointer moved, so selection and highlight are as they were. */
+  paintOver(marks = true) {
+    if (marks) this.stale = true;
     if (this.overQueued || !this.visible) return;
     this.overQueued = true;
     requestAnimationFrame(() => { this.overQueued = false; this.drawOver(); });
@@ -665,64 +699,53 @@ export default {
   drawOver() {
     const { w, h } = this.size;
     const g = this.over.getContext("2d");
-    g.setTransform(this.over.width / w, 0, 0, this.over.height / h, 0, 0);
-    g.clearRect(0, 0, w, h);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, this.over.width, this.over.height);
     if (!this.scene || this.motion) return;
     const { theme, store } = this.ctx;
     const { layout } = this.scene;
     const dark = theme.isDark();
-    const paint = this.painter();
     const blue = theme.cssVar("--blue");
-    const trace = (block, grow = 0) => roundRect(g, block.x - grow, block.y - grow, block.w + grow * 2, block.h + grow * 2, (block.type ? radiusOf(block, 8) : 4) + grow);
-
-    const light = this.spotlight || this.pinned;
-    if (light) {
-      g.fillStyle = dark ? "rgba(17,17,19,0.74)" : "rgba(255,255,255,0.76)";
-      for (const block of layout.blocks) {
-        if (block.type === "frame" || paint.matches(block, light.key)) continue;
-        trace(block, 0.5);
-        g.fill();
-      }
-    }
-
     const chosen = this.drag?.moved ? new Set([...store.state.selected, ...this.drag.picked]) : store.state.selected;
-    if (chosen.size) {
-      const { bounds, partial } = this.outlines(layout, chosen);
-      // Something chosen inside a block that is drawn as one tile.
-      for (const box of partial) {
-        g.lineWidth = 3;
-        g.strokeStyle = dark ? "rgba(0,0,0,0.5)" : "rgba(255,255,255,0.85)";
-        trace(box, -1); g.stroke();
-        g.lineWidth = 1.5;
-        g.strokeStyle = blue;
-        trace(box, -0.75); g.stroke();
-        this.badge(g, box, blue, false);
-      }
-      g.fillStyle = dark ? "rgba(10,132,255,0.16)" : "rgba(0,122,255,0.12)";
-      for (const box of bounds) { trace(box); g.fill(); }
-      for (const box of bounds) {
-        g.lineWidth = 4;
-        g.strokeStyle = dark ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.9)";
-        trace(box, -1); g.stroke();
-        g.lineWidth = 2;
-        g.strokeStyle = blue;
-        trace(box, -0.5); g.stroke();
-        this.badge(g, box, blue, true);
-      }
-    }
+    if (this.stale) { this.drawMarks(layout, dark, blue, chosen); this.stale = false; }
+    if (this.marked) g.drawImage(this.marks, 0, 0);
+    g.setTransform(this.over.width / w, 0, 0, this.over.height / h, 0, 0);
+    const trace = this.tracer(g, layout);
 
     if (this.hover && !this.drag?.moved) {
-      g.fillStyle = dark ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.05)";
-      if (this.hover.type !== "frame") { trace(this.hover); g.fill(); }
-      g.lineWidth = 1.5;
-      g.strokeStyle = dark ? "rgba(255,255,255,0.86)" : "rgba(0,0,0,0.68)";
-      trace(this.hover, -0.25);
+      const { hover } = this;
+      const { top } = hover;
+      // The other top folders step back a little.
+      g.fillStyle = dark ? "rgba(0,0,0,0.2)" : "rgba(0,0,0,0.07)";
+      g.fillRect(0, 0, w, top.y);
+      g.fillRect(0, top.y + top.h, w, h - top.y - top.h);
+      g.fillRect(0, top.y, top.x, top.h);
+      g.fillRect(top.x + top.w, top.y, w - top.x - top.w, top.h);
+      const chosenAt = this.chosenAt(hover, chosen);
+      if (top !== hover && !this.outlined.has(top)) {
+        g.lineWidth = 2;
+        g.strokeStyle = dark ? "rgba(255,255,255,0.42)" : "rgba(35,26,25,0.38)";
+        trace(top, -1);
+        g.stroke();
+      }
+      // A chosen tile keeps its blue: no lift, and the dark line goes inside the blue one.
+      if (!chosenAt) {
+        g.fillStyle = `rgba(255,255,255,${liftOf(this.painter().fill(hover))})`;
+        trace(hover);
+        g.fill();
+        const label = this.scene.words.get(hover);
+        const light = this.spotlight || this.pinned;
+        if (label && (!light || this.painter().matches(hover, light.key))) writeLabel(g, label);
+      }
+      g.lineWidth = 2;
+      g.strokeStyle = dark ? "#f8f1ec" : "#231a19";
+      trace(hover, -1 - chosenAt);
       g.stroke();
     }
     if (this.cursor) {
       g.lineWidth = 5;
       g.strokeStyle = dark ? "rgba(0,0,0,0.6)" : "rgba(255,255,255,0.95)";
-      trace(this.cursor, -1.5); g.stroke();
+      trace(this.cursor, -2.5); g.stroke();
       g.lineWidth = 3;
       g.strokeStyle = blue;
       trace(this.cursor, -1.5); g.stroke();
@@ -736,6 +759,72 @@ export default {
       g.strokeStyle = dark ? "rgba(255,255,255,0.7)" : "rgba(0,0,0,0.45)";
       g.stroke();
     }
+  },
+
+  /** Width of the blue line a tile already has: it, or a folder around it, is chosen. */
+  chosenAt(block, chosen) {
+    if (this.outlined.has(block)) return this.outlined.get(block);
+    for (let id = block.type === "rest" ? -1 : block.node, hop = 0; id >= 0 && hop < 128; id = this.ctx.tree.parentOf(id), hop += 1) if (chosen.has(id)) return 2.5;
+    return 0;
+  },
+
+  /** Path around the coloured part of a block. */
+  tracer(g, layout) {
+    const snap = pixels(g);
+    return (block, grow = 0) => {
+      const { x, y, w, h } = faceOf(block, snap);
+      const side = (length) => Math.max(0.5, length + grow * 2);
+      const corners = radiusOf(block, this.isPerspective() ? 0 : CORNER, layout).map((radius) => Math.max(0, radius + grow));
+      roundRect(g, x - grow, y - grow, side(w), side(h), corners);
+    };
+  },
+
+  /** Legend highlight and selection, on their own canvas. */
+  drawMarks(layout, dark, blue, chosen) {
+    const light = this.spotlight || this.pinned;
+    this.marked = Boolean(light || chosen.size);
+    this.outlined = new Map(); // block -> width of its blue line
+    if (!this.marked) { this.marks = null; return; }
+    if (!this.marks) this.marks = document.createElement("canvas");
+    // Setting the size also clears it.
+    this.marks.width = this.over.width;
+    this.marks.height = this.over.height;
+    const g = this.marks.getContext("2d");
+    g.setTransform(this.over.width / this.size.w, 0, 0, this.over.height / this.size.h, 0, 0);
+    const trace = this.tracer(g, layout);
+    const paint = this.painter();
+
+    if (light) {
+      g.globalAlpha = dark ? 0.76 : 0.78;
+      g.fillStyle = paint.colors.base;
+      for (const block of layout.blocks) {
+        if (block.type === "frame" || paint.matches(block, light.key)) continue;
+        trace(block);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+    if (!chosen.size) return;
+    const { bounds, partial } = this.outlines(layout, chosen);
+    const outline = (box, width) => {
+      g.lineWidth = width + 2;
+      g.strokeStyle = dark ? "rgba(0,0,0,0.5)" : "rgba(255,255,255,0.85)";
+      trace(box, -(width + 2) / 2); g.stroke();
+      g.lineWidth = width;
+      g.strokeStyle = blue;
+      trace(box, -width / 2); g.stroke();
+    };
+    // Something chosen inside a block that is drawn as one tile.
+    for (const box of partial) { outline(box, 1.5); this.badge(g, box, blue, false); this.outlined.set(box, 1.5); }
+    [g.fillStyle, g.globalAlpha] = paint.colors.wash;
+    for (const box of bounds) { trace(box); g.fill(); this.outlined.set(box, 2.5); }
+    g.globalAlpha = 1;
+    // Names go back on top of the wash.
+    for (const [tile, label] of this.scene.words) {
+      if (light && !paint.matches(tile, light.key)) continue;
+      if (bounds.some((b) => tile.x >= b.x && tile.y >= b.y && tile.x + tile.w <= b.x + b.w && tile.y + tile.h <= b.y + b.h)) writeLabel(g, label);
+    }
+    for (const box of bounds) { outline(box, 2.5); this.badge(g, box, blue, true); }
   },
 
   /** Tick for a chosen block, dash for one that is partly chosen. */
@@ -765,7 +854,7 @@ export default {
     const bounds = [];
     const partial = new Set();
     for (const id of chosen) {
-      if (covers(id, layout.root)) return { bounds: [{ x: 1, y: 1, w: layout.width - 2, h: layout.height - 2 }], partial: [] };
+      if (covers(id, layout.root)) return { bounds: [{ x: 0, y: 0, w: layout.width, h: layout.height }], partial: [] };
       const block = layout.byNode.get(id);
       if (block) { bounds.push(block); continue; }
       const holder = covers(layout.root, id) ? blockFor(layout, nodes, id) : null;
@@ -794,11 +883,19 @@ export default {
   pointerDown(e) {
     if (e.button !== 0 || (e.ctrlKey && this.ctx.store.state.platform === "macos")) return;
     this.stage.focus({ preventScroll: true });
-    this.cursor = null;
+    this.leaveCursor();
     const { x, y } = this.point(e);
     this.drag = { x0: x, y0: y, x1: x, y1: y, moved: false, picked: [] };
     try { this.stage.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ }
     this.paintOver();
+  },
+
+  /** The pointer takes over from the keyboard. The card names keys, so it is written again. */
+  leaveCursor() {
+    if (!this.cursor) return;
+    this.cursor = null;
+    this.hideTip();
+    this.paintOver(false);
   },
 
   pointerMove(e) {
@@ -814,7 +911,7 @@ export default {
       return;
     }
     const block = this.hit(e);
-    if (this.cursor) { this.cursor = null; this.paintOver(); }
+    this.leaveCursor();
     this.setHover(block);
     if (block && !this.motion) this.placeTip(block, e);
   },
@@ -867,7 +964,7 @@ export default {
     return [...wanted].map((id) => selection.resolve(id).id).filter((id) => id !== null);
   },
 
-  /** A click moves one level towards the block; a folder's title opens that folder. */
+  /** A click moves one level towards the block. */
   target(block) {
     const { store: { state: { nodes } }, tree } = this.ctx;
     if (block.type === "frame") return block.chain[block.chain.length - 1];
@@ -884,18 +981,36 @@ export default {
     if (id !== null) this.go(id);
   },
 
-  toggle(block) {
-    const { selection, tree, store: { state } } = this.ctx;
-    if (block.type === "rest") return;
+  /**
+   * What selecting this block really changes. The card, the menu and toggle()
+   * all ask here, so what is said is what happens.
+   * @returns {{ ids: number[], on: boolean, what: string }|null} null when nothing can be chosen
+   */
+  aim(block) {
+    const { selection, tree, format, human, store: { state: { nodes } } } = this.ctx;
+    if (block.type === "rest") return null;
     const chosen = tree.selectedAncestor(block.node);
-    if (chosen !== null) selection.remove(chosen);
-    else if (selection.canSelect(block.node)) selection.add(block.node);
-    else {
-      const inside = block.type === "file" || block.type === "own" ? [] : [...cachesInside(state.nodes, this.claimed, new Set([block.node]))].filter(selection.canSelect);
-      if (!inside.length) { this.say(selection.blockedReason(block.node)); return; }
-      selection.setMany(inside, !inside.some(selection.has));
+    const id = chosen !== null ? chosen : selection.resolve(block.node).id;
+    if (id !== null) {
+      const itself = (block.type === "child" || block.type === "frame") && id === block.node;
+      return { ids: [id], on: chosen === null, what: itself ? "it" : `all of ${id ? tree.nameOf(id) : this.rootName()}, ${human(tree.sizeOf(id))}` };
     }
-    this.say(`${this.textOf(block).name} ${this.isChosen(block) ? "selected" : "not selected"}`);
+    if (block.type !== "child" && block.type !== "frame") return null;
+    const inside = this.cachesIn(block.node).filter(selection.canSelect);
+    if (!inside.length) return null;
+    const held = inside.filter(selection.has);
+    const ids = held.length ? held : inside;
+    return { ids, on: !held.length, what: `the ${ids.length > 1 ? format.plural(ids.length, "cache") : "cache"} inside, ${human(ids.reduce((sum, at) => sum + nodes[at].s, 0))}` };
+  },
+
+  toggle(block) {
+    const { selection } = this.ctx;
+    if (block.type === "rest") return;
+    const aim = this.aim(block);
+    if (!aim) { this.say(selection.blockedReason(block.node)); return; }
+    selection.setMany(aim.ids, aim.on);
+    const what = aim.what === "it" ? this.textOf(block).name : aim.what.replace(/ inside,/, ` in ${this.textOf(block).name},`);
+    this.say(`${what[0].toUpperCase()}${what.slice(1)} ${aim.on ? "selected" : "not selected"}`);
   },
 
   isChosen(block) {
@@ -941,6 +1056,15 @@ export default {
     const chosen = ctx.tree.selectedAncestor(block.node);
     if (chosen !== null) extra.push({ label: "Deselect", icon: "close", onSelect: () => selection.remove(chosen) });
     else if (selection.canSelect(block.node)) extra.push({ label: "Select for cleaning", icon: "check-circle", onSelect: () => selection.add(block.node) });
+    // With no title bars, this is how the pointer reaches the folder around a tile.
+    const { top } = block;
+    if (top !== block) {
+      const folder = top.chain ? top.chain[top.chain.length - 1] : top.node;
+      const name = ctx.tree.nameOf(folder);
+      const aim = ctx.tree.claimedAncestor(top.node) === null && this.aim(top);
+      if (aim && aim.what !== "it") extra.push({ label: `${aim.on ? "Select" : "Deselect"} ${aim.what.replace(" inside,", ` in ${name},`)}`, icon: aim.on ? "check-circle" : "close", onSelect: () => this.toggle(top) });
+      extra.push({ label: `Show ${name} in ${ctx.fileManager()}`, icon: "reveal", onSelect: () => ctx.reveal(ctx.tree.pathOf(folder)) });
+    }
     const at = e.clientX || e.clientY ? e : this.anchorFor(block);
     const isFile = block.type === "file";
     ctx.contextMenu(at, { path: this.pathOf(block), isFolder: !isFile, ruleId: isFile ? null : nodes[block.node].r, label: findingByNode.get(block.node)?.label || "" }, extra);
@@ -959,14 +1083,15 @@ export default {
     const id = block ? this.target(block) : null;
     this.stage.classList.toggle("can-open", id !== null && id !== this.current);
     if (!block) this.hideTip();
-    this.paintOver();
+    this.paintOver(false);
   },
 
   hint(e, title, text) {
     this.hideTip();
     this.tipName.textContent = title;
-    for (const el of [this.tipSize, this.tipPath, this.tipNote]) el.textContent = "";
+    for (const el of [this.tipSize, this.tipPath, this.tipDate, this.tipNote, this.tipHint]) el.textContent = "";
     this.tipMeta.textContent = text;
+    this.tipBox = null;
     this.tipFor = this.hint;
     this.placeTip(this.hint, e);
     this.say(`${title}. ${text}`);
@@ -976,44 +1101,84 @@ export default {
 
   refreshTip() { if (this.tipFor?.type) this.describe(this.tipFor); },
 
-  describe(block) {
-    const { ui, tree, store, selection, groups, format, human } = this.ctx;
-    const { nodes, findingByNode, platform, homePath } = store.state;
-    const node = nodes[block.node];
-    const { name } = this.textOf(block);
-    this.tipFor = block;
-    this.tipName.textContent = block.type === "own" ? `Other files in ${block.node ? node.n : this.rootName()}` : name;
-    this.tipSize.textContent = human(block.value);
-    const path = format.tildify(this.pathOf(block.chain ? { ...block, node: block.chain[block.chain.length - 1] } : block), homePath);
-    this.tipPath.textContent = path.length > 88 ? `${path.slice(0, 34)}…${path.slice(-52)}` : path;
-    const facts = [];
-    if (block.type === "file") facts.push(`Changed ${this.ago(block.file.m)}`);
-    else if (block.type === "own") facts.push(block.count ? `${format.plural(block.count, "small folder")} and loose files` : "Loose files in this folder");
-    else if (block.type === "rest") facts.push("Too small to draw. Zoom in to see them.");
-    else facts.push(format.plural(node.f, "file"), node.m ? `Changed ${this.ago(node.m)}` : null);
-    this.tipMeta.textContent = facts.filter(Boolean).join(" · ");
-    const claimed = tree.claimedAncestor(block.node);
-    if (claimed !== null) {
-      const finding = findingByNode.get(claimed);
-      const blocked = selection.blockedReason(claimed);
-      const key = platform === "macos" ? "⌘" : "Ctrl";
-      const regen = finding?.regen || nodes[claimed].g || "";
-      const back = groups.howBack(regen, nodes[claimed].t);
-      ui.fill(this.tipNote,
-        ui.h("div", { class: "map-tip-rule" }, ui.tierBadge(nodes[claimed].t, regen), ui.h("span", null, groups.ruleTitle(nodes[claimed].r, finding?.label || ""))),
-        regen && ui.h("div", null, back.lead, back.text),
-        ui.h("div", { class: "map-tip-hint" }, blocked || (block.type === "rest" ? "" : tree.selectedAncestor(claimed) !== null ? "Selected" : `${key}-click to select`)));
-    } else {
-      const share = block.type === "child" || block.type === "frame" ? this.shares.get(block.node) : null;
-      const bytes = share ? share.low + share.medium + share.high : 0;
-      let note = "Not a known cache. View only.";
-      if (bytes) {
-        const inside = [...cachesInside(nodes, this.claimed, new Set([block.node]))].filter(selection.canSelect);
-        const verb = inside.some(selection.has) ? "deselect" : "select";
-        note = `${human(bytes)} of this is known caches. ${inside.length ? `${platform === "macos" ? "⌘" : "Ctrl"}-click to ${verb} them.` : "Review only."}`;
-      }
-      ui.fill(this.tipNote, block.type === "rest" ? null : ui.h("div", null, note));
+  /** Known caches inside a folder. Remembered: finding them walks every cache of the scan. */
+  cachesIn(node) {
+    if (!this.held.has(node)) this.held.set(node, [...cachesInside(this.ctx.store.state.nodes, this.claimed, new Set([node]))]);
+    return this.held.get(node);
+  },
+
+  /** Bytes of known caches in a plain folder, or in the small folders one tile stands for. */
+  knownIn(block) {
+    const { nodes } = this.ctx.store.state;
+    let bytes = 0;
+    for (const id of block.type === "rest" ? block.ids : [block.node]) {
+      const share = this.shares.get(id);
+      bytes += nodes[id].r ? nodes[id].s : share ? share.low + share.medium + share.high : 0;
     }
+    return bytes;
+  },
+
+  /** What the card and the screen reader say about a block. */
+  facts(block) {
+    const { tree, store, selection, groups, format, human } = this.ctx;
+    const { nodes, findingByNode, platform } = store.state;
+    const node = nodes[block.node];
+    const folder = block.type === "child" || block.type === "frame";
+    const percent = (block.value / Math.max(1, tree.sizeOf(this.current))) * 100;
+    const nameOf = (id) => (id ? tree.nameOf(id) : this.rootName());
+    const above = tree.ancestry(block.node).slice(0, folder && block.node ? -1 : undefined).map(nameOf);
+    const out = {
+      name: this.textOf(block).name,
+      size: human(block.value),
+      share: `${percent < 1 ? "Under 1" : Math.round(percent)}% of ${nameOf(this.current)}`,
+      count: block.type === "own" ? (block.count ? `${format.plural(block.count, "small folder")} and loose files` : "Loose files")
+        : block.type === "rest" ? "Too small to draw one by one" : folder ? format.plural(node.f, "file") : "",
+      changed: block.type === "file" ? `Changed ${this.ago(block.file.m)}` : folder && node.m ? `Changed ${this.ago(node.m)}` : "",
+      // Straight in the scanned folder, the line above has already said so.
+      where: above.length < 2 ? "" : (above.length > 5 ? [above[0], "…", ...above.slice(-3)] : above).join(" › "),
+      claimed: tree.claimedAncestor(block.node),
+      note: "",
+      actions: [],
+    };
+    const opens = this.target(block);
+    if (opens !== null && opens !== this.current) out.actions.push(`${this.cursor ? "Return" : "Click"} opens ${nameOf(opens)}.`);
+    const verb = this.cursor ? "Space" : platform === "macos" ? "⌘-click" : "Ctrl-click";
+    const aim = this.aim(block);
+    if (out.claimed !== null) {
+      const { r, t, g } = nodes[out.claimed];
+      const finding = findingByNode.get(out.claimed);
+      out.regen = finding?.regen || g || "";
+      out.tier = t;
+      out.rule = groups.ruleTitle(r, finding?.label || "");
+      const back = groups.howBack(out.regen, t);
+      out.note = `${back.lead}${back.text}`;
+      const blocked = selection.blockedReason(out.claimed);
+      if (blocked) out.actions.push(blocked);
+    } else if (block.type === "rest") {
+      const bytes = this.knownIn(block);
+      if (bytes) out.note = `${human(bytes)} of this is known caches. Open the folder to choose them.`;
+    } else {
+      const bytes = folder ? this.knownIn(block) : 0;
+      out.note = bytes ? `${human(bytes)} of this is known caches.${aim ? "" : " View only."}` : `Not a known cache.${aim ? "" : " View only."}`;
+    }
+    if (aim) out.actions.push(`${verb} ${aim.on ? "selects" : "deselects"} ${aim.what}.`);
+    return out;
+  },
+
+  describe(block) {
+    const { ui } = this.ctx;
+    const facts = this.facts(block);
+    this.tipFor = block;
+    this.tipName.textContent = facts.name;
+    this.tipSize.textContent = facts.size;
+    this.tipMeta.textContent = [facts.share, facts.count].filter(Boolean).join(" · ");
+    this.tipPath.textContent = facts.where;
+    this.tipDate.textContent = facts.changed;
+    ui.fill(this.tipNote,
+      facts.claimed !== null && ui.h("div", { class: "map-tip-rule" }, ui.tierBadge(facts.tier, facts.regen), ui.h("span", null, facts.rule)),
+      facts.note && ui.h("div", null, facts.note));
+    ui.fill(this.tipHint, facts.actions.map((action) => ui.h("div", null, action)));
+    this.tipBox = null;
   },
 
   ago(mtime) {
@@ -1025,17 +1190,18 @@ export default {
   placeTip(block, e = null) {
     if (this.tipFor !== block) this.describe(block);
     const { tip } = this;
+    if (!this.tipBox) this.tipBox = { w: tip.offsetWidth, h: tip.offsetHeight };
+    const { w, h } = this.tipBox;
     const stage = this.stage.getBoundingClientRect();
     const page = this.map.parentElement.getBoundingClientRect();
     const px = e ? e.clientX : stage.left + block.x + Math.min(block.w, 60) - 14;
     const py = e ? e.clientY : stage.top + block.y + Math.min(block.h, 60) - 14;
-    const w = tip.offsetWidth;
-    const h = tip.offsetHeight;
-    let x = px + 16;
-    let y = py + 18;
-    if (x + w > page.right - 10) x = px - w - 12;
-    if (y + h > page.bottom - 10) y = py - h - 12;
-    tip.style.transform = `translate3d(${Math.round(Math.max(page.left + 8, x) - page.left)}px, ${Math.round(Math.max(page.top + 8, y) - page.top)}px, 0)`;
+    const right = px + 16 + w <= page.right - 10;
+    const below = py + 18 + Math.max(h, TIP_ROOM) <= page.bottom - 10;
+    const x = right ? px + 16 : px - w - 12;
+    // Clamping moves the card up or down only, so it stays clear of the pointer.
+    const y = Math.max(page.top + 8, Math.min(page.bottom - h - 8, below ? py + 18 : py - h - 12));
+    tip.style.transform = `translate3d(${Math.round(Math.max(page.left + 8, x) - page.left)}px, ${Math.round(y - page.top)}px, 0)`;
     tip.classList.add("is-open");
   },
 
@@ -1054,13 +1220,17 @@ export default {
 
   say(text) { this.readout.textContent = text; },
 
-  read(block) {
-    const { tree, selection, groups, human } = this.ctx;
-    const share = Math.round((block.value / Math.max(1, tree.sizeOf(this.current))) * 100);
-    const tier = tree.inheritedTier(block.node);
-    const parts = [this.textOf(block).name, block.type === "file" ? "file" : block.type === "rest" ? "" : "folder", human(block.value), `${share < 1 ? "under 1" : share} percent`];
-    if (tier && block.type !== "rest") parts.push(groups.tierInfo(tier, this.ctx.store.state.nodes[tree.claimedAncestor(block.node)]?.g || "").label, this.isChosen(block) ? "selected" : selection.canSelect(block.node) ? "" : "review only");
-    this.say(parts.filter(Boolean).join(", "));
+  read(block) { this.say(this.spoken(block)); },
+
+  spoken(block) {
+    const { groups } = this.ctx;
+    const facts = this.facts(block);
+    const known = facts.claimed !== null && block.type !== "rest";
+    return [
+      facts.name, block.type === "file" ? "file" : block.type === "rest" ? "" : "folder", facts.size, facts.share, facts.where && `in ${facts.where.replace("… › ", "").replace(/ › /g, ", ")}`, facts.count, facts.changed,
+      known && facts.rule, known && groups.tierInfo(facts.tier, facts.regen).label, this.isChosen(block) && block.type !== "rest" && "selected",
+      facts.note, ...facts.actions,
+    ].filter(Boolean).map((part) => part.replace(/\.$/, "")).join(", ");
   },
 
   key(event) {

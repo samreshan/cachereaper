@@ -2,8 +2,10 @@
 import { diagnostics } from "../health.js";
 import { offloadSummary } from "../insights.js";
 import { exclusionSections } from "../profiles.js";
+import { logo } from "../core/brand.js";
 import { addReference, excludePath, removeReference } from "../core/context.js";
 import { errorText } from "../core/ipc.js";
+import { reapPixels } from "../core/reaper.js";
 import { SCOPES } from "../core/scan.js";
 import { store } from "../core/store.js";
 import { checkForUpdate, installUpdate, notesBody, openSupport, progressLabel, progressValue, updates } from "../flows/update.js";
@@ -455,13 +457,32 @@ export default {
 
   // ---- about --------------------------------------------------------------
 
+  /** Seven quick clicks startle him. Nothing else happens. */
+  aboutLogo() {
+    const { ui } = this.ctx;
+    const mark = logo({ size: 64 });
+    let clicks = [];
+    return ui.h("div", { class: "about-logo", onclick: () => {
+      const now = Date.now();
+      clicks = [...clicks.filter((at) => now - at < 3000), now];
+      if (clicks.length < 7) return;
+      clicks = [];
+      mark.pet.reap();
+      reapPixels(mark.el, { count: 24, cell: 4 });
+      ui.toast("Boo. Nothing was touched.");
+    } }, mark.el);
+  },
+
   about() {
     const { ctx } = this;
     const { ui, icon } = ctx;
     const { h } = ui;
     const open = (destination, label) => ui.button({ label, trailingIcon: "external", size: "sm", onClick: () => openSupport(ctx, destination) });
     return [
-      h("div", { class: "about" }, h("img", { src: "reaper.svg", alt: "" }), h("h2", null, "CacheReaper"), h("p", { class: "selectable" }, store.state.version ? `Version ${store.state.version}` : "")),
+      h("div", { class: "about" }, this.aboutLogo(), h("h2", { class: "visually-hidden" }, "CacheReaper"),
+        h("p", { class: "about-line" }, "Reap what your tools have sown."),
+        h("p", null, "Finds old caches and leftovers, and says which ones you can get back."),
+        h("p", { class: "selectable" }, store.state.version ? `Version ${store.state.version}` : "")),
       ui.list(
         ui.listRow({ leading: icon("star", 18), title: "Source code", subtitle: "Read it, report a problem or star it on GitHub.", trailing: open("github", "GitHub") }),
         ui.listRow({ leading: icon("cup", 18), title: "Support the developer", subtitle: "CacheReaper is free. A coffee helps keep it that way.", trailing: open("coffee", "Buy a coffee") }),

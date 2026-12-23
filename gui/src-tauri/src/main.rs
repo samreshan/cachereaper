@@ -23,11 +23,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chrome;
+mod closing;
 mod trash;
 mod watcher;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use cachereaper_core::access::{self, AccessState, SettingsPane};
 use cachereaper_core::config::{self, Config, ScanProfile, Theme};
@@ -37,19 +38,21 @@ use cachereaper_core::{
     action_history, allowed_roots, analyze_ownership, analyze_projects, analyze_similar_media,
     analyze_with_cache, append_advanced_insights, build_insights, clear_history, compile_filter,
     delete_receipt, expire_quarantine, filter_insights, forecast_snapshots, generate_cleanup_plan,
-    list_quarantine, list_snapshots, persist_snapshot, purge, quarantine_file, read_history,
-    restore_quarantine, scan_with_options_progress, trash_duplicate_with, withhold_uncleanable,
-    ActionHistoryEntry, AnalysisSummary, ApplicationCatalog, CancellationToken, CleanupPlan,
-    CompactTree, DuplicateGroup, ExpiryRequest, FilterAst, FindingPayload, GrowthReport, HashCache,
-    Insight, IntelligenceSummary, LocalAiStatus, MapFile, MediaAnalysis, NodePayload,
-    OffloadStatus, PlanPolicy, PurgeResult, QuarantineEvidence, QuarantineRecord, Receipt,
-    ScanError, ScanMode, ScanOptions, ScanSnapshot, TrashRecord, PROJECT_MARKERS, SCAN_SCHEMA,
-    VAULT_NAME,
+    list_quarantine, list_snapshots, persist_snapshot, purge_reporting, quarantine_file,
+    read_history, restore_quarantine, scan_with_options_progress, trash_duplicate_with,
+    withhold_uncleanable, ActionHistoryEntry, AnalysisSummary, ApplicationCatalog,
+    CancellationToken, CleanupPlan, CompactTree, DuplicateGroup, ExpiryRequest, FilterAst,
+    FindingPayload, GrowthReport, HashCache, Insight, IntelligenceSummary, LocalAiStatus, MapFile,
+    MediaAnalysis, NodePayload, OffloadStatus, PlanPolicy, PurgeResult, QuarantineEvidence,
+    QuarantineRecord, Receipt, ScanError, ScanMode, ScanOptions, ScanSnapshot, TrashRecord,
+    PROJECT_MARKERS, SCAN_SCHEMA, VAULT_NAME,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
+
+use closing::{Activity, Gate, Running};
 
 /// Roots the user has actually scanned this session. Deletion is confined to
 /// $HOME plus these, so a scan of an external volume can be cleaned but nothing
@@ -102,6 +105,12 @@ impl Session {
             change_watcher: Mutex::new(None),
         }
     }
+}
+
+/// Take the one slot scans and file changes share, or say why it is busy. Keep
+/// the result until the work is done; see `closing`.
+fn begin(app: &tauri::AppHandle, activity: Activity) -> Result<Running, String> {
+    app.state::<Arc<Gate>>().begin(activity)
 }
 
 /// What we last heard about a gate, without asking the operating system.
@@ -278,6 +287,7 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
             request.schema.unwrap()
         ));
     }
+    let _running = begin(&app, Activity::Scan)?;
     let session = app
         .try_state::<Session>()
         .ok_or_else(|| "no session".to_string())?;
@@ -333,16 +343,11 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
         saved.last_profile_id = Some(profile_id.clone());
         config::save(&saved).map_err(|error| error.to_string())?;
     }
-    {
-        let mut active = session.active_scan.lock().unwrap();
-        if active.is_some() {
-            return Err("a scan is already active".to_string());
-        }
-        *active = Some(ActiveScan {
-            id: request.scan_id.clone(),
-            cancellation: cancellation.clone(),
-        });
-    }
+    // Only for `cancel_scan`. That one scan runs at a time is the slot's doing.
+    *session.active_scan.lock().unwrap() = Some(ActiveScan {
+        id: request.scan_id.clone(),
+        cancellation: cancellation.clone(),
+    });
     let security_skips: Vec<PathBuf> = access::gates()
         .into_iter()
         .filter(|gate| remembered(&app, &gate.id) != AccessState::Granted)
@@ -824,6 +829,13 @@ fn delete_targets(
     targets: Vec<TargetInput>,
     dry_run: Option<bool>,
 ) -> Result<PurgeResult, String> {
+    let dry_run = dry_run.unwrap_or(false);
+    // A test run changes nothing, so it neither needs the slot nor holds a quit.
+    let running = if dry_run {
+        None
+    } else {
+        Some(begin(&app, Activity::Clean)?)
+    };
     let session = app
         .try_state::<Session>()
         .ok_or_else(|| "no session; refusing deletion".to_string())?;
@@ -844,14 +856,13 @@ fn delete_targets(
         })
         .collect();
 
-    // Every target is re-validated inside purge(); nothing here can bypass it.
-    let result = purge(
-        &targets,
-        &allowed,
-        &reference_roots,
-        dry_run.unwrap_or(false),
-    );
-    if result.removed > 0 && !dry_run.unwrap_or(false) {
+    // Every target is re-validated inside the core; nothing here can bypass it.
+    let result = purge_reporting(&targets, &allowed, &reference_roots, dry_run, || {
+        if let Some(running) = &running {
+            running.progress();
+        }
+    });
+    if result.removed > 0 && !dry_run {
         *session.duplicate_evidence.lock().unwrap() = None;
         *session.insight_snapshot.lock().unwrap() = None;
     }
@@ -866,6 +877,7 @@ fn quarantine_duplicate(
     app: tauri::AppHandle,
     input: QuarantineInput,
 ) -> Result<QuarantineRecord, String> {
+    let _running = begin(&app, Activity::Quarantine)?;
     let session = app
         .try_state::<Session>()
         .ok_or_else(|| "no session".to_string())?;
@@ -924,6 +936,7 @@ fn trash_duplicate(
     input: QuarantineInput,
     fallback_to_quarantine: Option<bool>,
 ) -> Result<TrashActionResult, String> {
+    let _running = begin(&app, Activity::Trash)?;
     let session = app
         .try_state::<Session>()
         .ok_or_else(|| "no session".to_string())?;
@@ -993,6 +1006,7 @@ fn quarantine_history() -> Result<Vec<QuarantineRecord>, String> {
 
 #[tauri::command(async)]
 fn quarantine_restore(app: tauri::AppHandle, id: String) -> Result<QuarantineRecord, String> {
+    let _running = begin(&app, Activity::Restore)?;
     let session = app
         .try_state::<Session>()
         .ok_or_else(|| "no session".to_string())?;
@@ -1008,6 +1022,7 @@ fn quarantine_expire(
     id: String,
     confirmation: String,
 ) -> Result<QuarantineRecord, String> {
+    let _running = begin(&app, Activity::Expire)?;
     let session = app
         .try_state::<Session>()
         .ok_or_else(|| "no session".to_string())?;
@@ -1562,21 +1577,25 @@ async fn update_check(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, Strin
 /// installed. Nothing about the machine is uploaded — this is a GET and a
 /// replace.
 ///
-/// On Windows the installer takes over and ends this process itself, so the
-/// restart below is only ever reached on macOS.
+/// Installing ends the process: with a restart on macOS, and on Windows from
+/// inside `install`, where the installer takes over. So the slot is taken in
+/// between, after cancelling a scan or waiting for a file change. If that takes
+/// too long the update is not installed and stays ready to try again.
 #[tauri::command]
 async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
     let waiting = app
         .try_state::<Session>()
         .and_then(|session| session.pending_update.lock().unwrap().clone());
-    let update = waiting.ok_or_else(|| "no update is waiting — check again".to_string())?;
+    let update = waiting.ok_or_else(|| "no update is waiting. Check again".to_string())?;
+    let gate = app.state::<Arc<Gate>>().inner().clone();
+    gate.check_updatable()?;
 
     // An atomic keeps the running total independent of callback capture rules
     // and makes a future concurrent downloader safe as well.
     let handle = app.clone();
     let downloaded = std::sync::atomic::AtomicU64::new(0);
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 let so_far = downloaded
                     .fetch_add(chunk as u64, std::sync::atomic::Ordering::Relaxed)
@@ -1594,7 +1613,27 @@ async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
 
-    app.restart()
+    tauri::async_runtime::spawn_blocking(move || {
+        let running = gate.begin_update(closing::STALL_LIMIT, |activity| match activity {
+            Activity::Scan => {
+                let session = app.state::<Session>();
+                let active = session.active_scan.lock().unwrap();
+                if let Some(scan) = active.as_ref() {
+                    scan.cancellation.cancel();
+                }
+            }
+            _ => closing::announce(&app, closing::Reason::Update, activity),
+        })?;
+        update.install(bytes).map_err(|e| e.to_string())?;
+        if gate.quit_asked() {
+            // Asked to quit during the install, so quit rather than start again.
+            drop(running);
+            return Ok(());
+        }
+        app.restart()
+    })
+    .await
+    .map_err(|e| format!("the update could not be installed: {e}"))?
 }
 
 /// Turn the launch check on or off. The manual button is unaffected by it.
@@ -1733,10 +1772,15 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Session::load())
+        .manage(Gate::new())
         .setup(|app| {
             let theme = app.state::<Session>().config.lock().unwrap().theme;
             let chrome = chrome::open_main_window(app.handle(), theme)?;
             app.manage(chrome);
+            #[cfg(target_os = "macos")]
+            if !closing::answer_terminate(app.handle()) {
+                eprintln!("quitting will not wait for running file changes");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1790,6 +1834,7 @@ fn main() {
             support_prompt_never,
             open_support_page
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start cachereaper");
+        .build(tauri::generate_context!())
+        .expect("failed to start cachereaper")
+        .run(closing::on_run_event);
 }

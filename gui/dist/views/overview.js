@@ -1,5 +1,6 @@
 // Overview: what fills the volume, what can be cleaned safely, and where to go
 // next. One render() builds every state; "progress" only changes live text.
+import { pet, restingPet } from "../core/brand.js";
 import { diagnostics, healthWarnings } from "../health.js";
 
 const DAY = 86_400_000;
@@ -94,11 +95,12 @@ export default {
     const { h } = ui;
     const where = s.scope.kind === "home" ? "home folder" : s.scope.name; // a saved profile keeps its own name
     const choose = ui.button({ label: "Scan something else", trailingIcon: "chevron-down", size: "lg", onClick: () => ui.menu(choose, shell.scanMenuItems(), { align: "center", label: "What to scan" }) });
+    const actions = h("div", { class: "overview-actions" }, ui.button({ label: `Scan ${where}`, variant: "brand", size: "lg", onClick: () => scan.start({ mode: "whole" }) }), choose);
     return h("div", { class: "view-center" }, h("div", { class: "overview-welcome" },
-      h("img", { class: "overview-mark", src: "reaper.svg", alt: "", width: "64", height: "66" }),
-      h("h1", null, "See what is filling your disk"),
-      h("p", null, "One scan maps your files and finds the caches you can clear."),
-      h("div", { class: "overview-actions" }, ui.button({ label: `Scan ${where}`, variant: "primary", size: "lg", onClick: () => scan.start({ mode: "whole" }) }), choose),
+      h("div", { class: "overview-mark" }, restingPet({ wake: actions }).el),
+      h("h1", null, "The reaper is resting"),
+      h("p", null, "Scan to see what fills your disk and find the caches you can clear."),
+      actions,
       h("div", { class: "overview-assurance" }, icon("lock", 14), "Scanning only reads. Nothing is deleted until you confirm.")));
   },
 
@@ -123,7 +125,9 @@ export default {
     this.startedAt = Date.now() - (s.progress?.elapsedMs || 0);
     this.live = { figure, unit, facts, phase, steps, parts, cancel };
     return h("div", { class: "view-center" }, h("div", { class: "overview-scanning" },
-      h("h1", null, `Scanning ${this.placeName(s)}`),
+      h("div", { class: "overview-mark" }, pet({ size: 64, mood: "scan" }).el),
+      h("h1", null, "Looking for ghosts"),
+      h("p", null, `Scanning ${this.placeName(s)}`),
       figure, unit, ui.progressBar(null, "Scanning"), h("ol", { class: "overview-steps" }, steps), facts, phase, cancel));
   },
 
@@ -193,16 +197,16 @@ export default {
       return h("section", { class: "overview-hero" }, h("div", { class: "overview-hero-text" },
         h("h2", { class: "overview-clear" }, s.scanning ? "Checking what is left" : "Scan again to see what is left"),
         h("p", null, "You cleaned some of this, so the last results are out of date.")),
-      h("div", { class: "overview-hero-actions" }, ui.button({ label: "Rescan", variant: "primary", size: "lg", disabled: s.scanning, onClick: () => scan.rescan() })));
+      h("div", { class: "overview-hero-actions" }, ui.button({ label: "Rescan", variant: "brand", size: "lg", disabled: s.scanning, onClick: () => scan.rescan() })));
     }
     const later = Math.max(0, summary.total - bytes);
     const biggest = ["apps", "developer", "system"].sort((a, b) => summary[b].bytes - summary[a].bytes)[0];
     if (!bytes) {
       return h("section", { class: "overview-hero" }, h("div", { class: "overview-hero-text" },
-        h("h2", { class: "overview-clear" }, "Nothing to clean right now"),
-        h("p", null, later ? `${human(later)} more can go, but look through it first.` : "No caches were found in this scan.")),
+        h("h2", { class: "overview-clear" }, later ? "Nothing to clean right now" : "No ghosts here"),
+        h("p", null, later ? `${human(later)} more can go, but look through it first.` : "Nothing to clean. No caches were found in this scan.")),
       h("div", { class: "overview-hero-actions" }, later
-        ? ui.button({ label: "See what was found", variant: "primary", size: "lg", onClick: () => navigate(biggest) })
+        ? ui.button({ label: "See what was found", variant: "brand", size: "lg", onClick: () => navigate(biggest) })
         : ui.button({ label: "Open Disk Map", size: "lg", onClick: () => navigate("map") })));
     }
     const { value, unit } = format.sizeParts(bytes);
@@ -213,7 +217,7 @@ export default {
           h("span", { class: "overview-figure-label" }, "can be cleaned safely")),
         h("p", null, `Your apps and tools make these files again when they need them.${later ? ` ${human(later)} more needs a look first.` : ""}`)),
       h("div", { class: "overview-hero-actions" },
-        ui.button({ label: "Review and clean", variant: "primary", size: "lg", disabled: s.scanning, onClick: () => this.clean(safe) })));
+        ui.button({ label: "Review and clean", variant: "brand", size: "lg", disabled: s.scanning, onClick: () => this.clean(safe) })));
   },
 
   /** Choose the safe items and open the clean flow. Backing out restores the earlier selection. */

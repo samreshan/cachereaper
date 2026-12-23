@@ -73,7 +73,7 @@ pub use plan::{
     generate_cleanup_plan, CleanupPlan, PlanAction, PlanActionKind, PlanPolicy, RebuildCost,
     ReclaimTiming,
 };
-pub use purge::{allowed_roots, can_clean, purge, PurgeResult};
+pub use purge::{allowed_roots, can_clean, purge, purge_reporting, PurgeResult};
 pub use quarantine::{
     expire_quarantine, list_quarantine, quarantine_file, restore_quarantine, ExpiryRequest,
     QuarantineEvidence, QuarantineRecord, VAULT_NAME,

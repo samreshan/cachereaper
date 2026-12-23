@@ -1,8 +1,8 @@
 // Disk map tests. Run: node gui/tests/map.test.mjs
 import { Spring, project, reveal, viewport } from "../dist/core/map-camera.js";
-import { ageKey, contrast, inkOn, kinds, painter } from "../dist/core/map-color.js";
-import { paintMap } from "../dist/core/map-paint.js";
-import { blockAt, blockFor, blocksIn, cachesInside, cacheShares, canOpen, indexFiles, layoutMap, neighbour } from "../dist/core/map-layout.js";
+import { ageKey, contrast, inkOn, kinds, liftOf, mix, painter, palette } from "../dist/core/map-color.js";
+import { faceOf, paintMap, radiusOf } from "../dist/core/map-paint.js";
+import { blockAt, blockFor, blocksIn, cachesInside, cacheShares, canOpen, follow, indexFiles, layoutMap, neighbour } from "../dist/core/map-layout.js";
 
 let failures = 0;
 let checks = 0;
@@ -39,26 +39,57 @@ const layout = layoutMap({ nodes, files, root: 0, width: 1000, height: 700 });
 const of = (name) => layout.byNode.get(named(nodes, name));
 
 // --- geometry ---------------------------------------------------------------
-ok(layout.blocks.every((b) => b.x >= 0 && b.y >= 0 && b.x + b.w <= 1000 && b.y + b.h <= 700), "blocks stay inside the map");
-ok(layout.blocks.every((b) => [b.x, b.y, b.w, b.h].every(Number.isInteger)), "edges sit on whole pixels");
+const tilesOf = (map) => map.blocks.filter((b) => b.type !== "frame");
+
+/** Every pixel of the box belongs to exactly one tile. Returns [bare, doubled]. */
+function coverage(tiles, box) {
+  const seen = new Uint8Array(box.w * box.h);
+  for (const t of tiles) for (let y = t.y - box.y; y < t.y - box.y + t.h; y += 1) for (let x = t.x - box.x; x < t.x - box.x + t.w; x += 1) seen[y * box.w + x] += 1;
+  return [seen.filter((n) => n === 0).length, seen.filter((n) => n > 1).length];
+}
+
+ok(layout.blocks.every((b) => [b.x, b.y, b.w, b.h].every(Number.isInteger) && b.w > 0 && b.h > 0), "edges sit on whole pixels");
+for (const [width, height, inset] of [[1000, 700, 0], [977, 613, 0], [1728, 1020, 0], [333, 777, 0], [600, 400, 7]]) {
+  const map = layoutMap({ nodes, files, root: 0, width, height, inset });
+  const area = { x: inset, y: inset, w: width - inset * 2, h: height - inset * 2 };
+  const [bare, doubled] = coverage(tilesOf(map), area);
+  ok(bare === 0 && doubled === 0, `${width}x${height}: tiles cover the area exactly once (${bare} bare, ${doubled} doubled)`);
+  const total = tilesOf(map).reduce((sum, b) => sum + b.value, 0);
+  near(total, nodes[0].s, 0, `${width}x${height}: and account for every byte`);
+  // Rounding moves an edge by half a pixel at most.
+  ok(tilesOf(map).every((b) => Math.abs(b.w * b.h - (b.value / total) * area.w * area.h) <= b.w + b.h + 1), `${width}x${height}: area follows size`);
+  for (const frame of map.blocks.filter((b) => b.type === "frame")) {
+    const inner = tilesOf(map).filter((b) => b.x >= frame.x && b.y >= frame.y && b.x + b.w <= frame.x + frame.w && b.y + b.h <= frame.y + frame.h);
+    ok(coverage(inner, frame).every((n) => n === 0), `${width}x${height}: a folder is covered by its contents`);
+  }
+}
 {
-  const tiles = layout.blocks.filter((b) => b.type !== "frame");
-  let overlaps = 0;
-  tiles.forEach((a, i) => tiles.slice(i + 1).forEach((b) => { if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) overlaps += 1; }));
-  ok(overlaps === 0, `tiles never overlap (${overlaps})`);
+  // Lines: read them back pixel by pixel, as they are painted.
+  const area = { w: 1000, h: 700 };
+  const owner = new Array(area.w * area.h);
+  for (const t of tilesOf(layout)) for (let y = t.y; y < t.y + t.h; y += 1) for (let x = t.x; x < t.x + t.w; x += 1) owner[y * area.w + x] = t;
+  let wrong = 0;
+  for (const t of tilesOf(layout)) {
+    const [right, bottom] = t.seam;
+    const beside = t.x + t.w < area.w ? owner[t.y * area.w + t.x + t.w] : null;
+    const below = t.y + t.h < area.h ? owner[(t.y + t.h) * area.w + t.x] : null;
+    if (right !== (!beside ? 0 : beside.top === t.top ? 1 : 2)) wrong += 1;
+    if (bottom !== (!below ? 0 : below.top === t.top ? 1 : 2)) wrong += 1;
+  }
+  ok(wrong === 0, `one line per shared edge: thin inside a top folder, wide between them, none outside (${wrong} wrong)`);
+  ok(layout.blocks.every((b) => b.top.depth === 1 && b.top.x <= b.x && b.top.y <= b.y && b.top.x + b.top.w >= b.x + b.w && b.top.y + b.top.h >= b.y + b.h), "every block knows its top folder");
+  ok(layout.blocks.filter((b) => b.depth === 1).map((b) => b.rank).join() === layout.blocks.filter((b) => b.depth === 1).map((_, i) => i).join(), "top folders are ranked");
 }
 {
   const movies = of("Movies");
   ok(movies.type === "frame", "a folder with large files opens into them");
   const inside = layout.blocks.filter((b) => b.node === movies.node && b !== movies);
-  ok(inside.every((b) => b.x >= movies.body.x && b.y >= movies.body.y && b.x + b.w <= movies.body.x + movies.body.w && b.y + b.h <= movies.body.y + movies.body.h), "contents stay inside their folder");
   ok(inside.filter((b) => b.type === "file").map((b) => b.file.n).join() === "a.mov,b.mov", "large files get their own blocks");
   near(inside.reduce((sum, b) => sum + b.value, 0), 3000, 0, "file blocks and the remainder add up to the folder");
-  const [a, b] = inside;
-  near((a.w * a.h) / (b.w * b.h), a.value / b.value, 0.12, "area follows size");
 }
-ok(of("Users") === of("you") && of("Users").chain.length === 2, "single-folder runs share one title");
+ok(of("Users") === of("you") && of("Users").chain.length === 2, "single-folder runs share one block");
 ok(layout.blocks.filter((b) => b.depth === 1).some((b) => b.type === "rest" && b.count === 60 && b.ids.length === 60), "items too small to draw are gathered");
+ok(follow(nodes, files, named(nodes, "Users")).includes(named(nodes, "you")) && follow(nodes, files, named(nodes, "Movies")).length === 1, "and are passed in one step");
 ok(of("System").type === "child", "a folder with only small files is one tile");
 {
   const inside = layoutMap({ nodes, files, root: named(nodes, "Movies"), width: 400, height: 300 });
@@ -73,7 +104,10 @@ ok(of("System").type === "child", "a folder with only small files is one tile");
 {
   const block = of("notes");
   ok(blockAt(layout, block.x + 1, block.y + 1) === block, "the deepest block is hit");
-  ok(blockAt(layout, of("Movies").x + 2, of("Movies").y + 2) === of("Movies"), "a title belongs to its folder");
+  ok(blockAt(layout, of("Movies").x, of("Movies").y).file?.n === "a.mov", "a folder is all contents, no title");
+  let bare = 0;
+  for (let y = 0; y < 700; y += 7) for (let x = 0; x < 1000; x += 7) if ((blockAt(layout, x, y)?.type || "frame") === "frame") bare += 1;
+  ok(bare === 0, "there is a tile under every point");
   ok(blockAt(layout, -5, 5) === null, "outside is nothing");
   const all = blocksIn(layout, { x: 0, y: 0, w: 1000, h: 700 });
   ok(all.length && all.every((b) => b.type !== "frame"), "a box returns tiles, not containers");
@@ -147,7 +181,8 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
       let words = 0;
       let under = "";
       const ctx = {
-        globalAlpha: 1, fillStyle: "", beginPath() {}, moveTo() {}, arcTo() {}, closePath() {}, rect() {}, save() {}, restore() {}, clip() {}, fillRect() {},
+        globalAlpha: 1, fillStyle: "", beginPath() {}, moveTo() {}, arcTo() {}, closePath() {}, rect() {}, save() {}, restore() {}, clip() {}, getTransform: () => ({ a: 1 }),
+        fillRect() { under = this.fillStyle; },
         measureText: (text) => ({ width: text.length * 6 }),
         fill() { under = this.fillStyle; },
         fillText(text) { words += 1; if (this.globalAlpha !== 1 || contrast(this.fillStyle, under) < 4.5) faint.push(text); },
@@ -156,12 +191,111 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
       ok(words > 5 && !faint.length, `${dark ? "dark" : "light"} ${mode} names and sizes are drawn at 4.5 to 1 or better: ${faint}`);
       const names = mode === "safe" ? ["low", "medium", "high"] : mode === "age" ? ["age0", "age1", "age2", "age3", "age4"] : ["apps", "developer", "photos", "video", "audio", "documents", "archives", "system", "other"];
       for (const name of names) ok(contrast(paint.colors[name], inkOn(paint.colors[name])) >= 4.5, `${dark ? "dark" : "light"} ${name} label is readable`);
-      for (const block of layout.blocks) ok(contrast(paint.fill(block), inkOn(paint.fill(block))) >= 4.5, `${dark ? "dark" : "light"} ${mode} ${block.type} label is readable`);
+      const toned = painter({ mode: "kind", dark, nodes, kindOf: { ofNode: (name) => name }, tierOf });
+      for (const name of names) for (const rank of [0, 1, 2, 3]) {
+        const fill = toned.fill({ type: "child", node: name, top: { rank } });
+        ok(contrast(fill, inkOn(fill)) >= 4.5, `${dark ? "dark" : "light"} ${name} label is readable in top folder ${rank}`);
+      }
+      for (const block of layout.blocks) for (const rank of [0, 1, 2, 3]) {
+        const fill = paint.fill({ ...block, top: { rank } });
+        ok(contrast(fill, inkOn(fill)) >= 4.5, `${dark ? "dark" : "light"} ${mode} ${block.type} label is readable in top folder ${rank} (${fill})`);
+      }
     }
+  }
+  for (const dark of [false, true]) {
+    const paint = painter({ mode: "safe", dark, nodes, kindOf, tierOf, shares: cacheShares(nodes) });
+    const at = (rank, extra) => paint.fill({ type: "child", node: named(nodes, "notes"), value: 500, top: { rank }, ...extra });
+    ok(at(0) !== at(1) && contrast(at(0), at(1)) < 1.25, "greys of two top folders differ, barely");
+    ok(at(0) === at(0, { node: named(nodes, "Movies"), value: 3000 }), "greys inside one top folder do not");
+    const mixed = paint.fill({ type: "child", node: named(nodes, "app"), value: 1000 });
+    ok(mixed !== paint.fill({ type: "child", node: named(nodes, "target"), value: 260 }) && mixed !== at(0), "a folder that holds caches is neither grey nor the full colour");
+  }
+  for (const dark of [false, true]) {
+    // Selected names are written again above the wash, so only the tile changes.
+    const colors = palette(dark);
+    const [blue, alpha] = colors.wash;
+    for (const [name, solid] of Object.entries(colors)) {
+      if (typeof solid !== "string" || name === "base") continue;
+      for (const tone of colors.tones) {
+        const fill = mix(solid, tone > 0 ? "#ffffff" : "#000000", Math.abs(tone));
+        const washed = mix(fill, blue, alpha);
+        ok(contrast(inkOn(fill), washed) >= 4.5, `${dark ? "dark" : "light"} ${name} ${tone}: a selected name is readable`);
+        ok(contrast(inkOn(fill), mix(fill, "#ffffff", liftOf(fill))) >= 3.7, `${dark ? "dark" : "light"} ${name} ${tone}: and one under the pointer`);
+      }
+    }
+    // One colour only: a folder with two kinds inside leans towards the larger.
+    const lean = painter({ mode: "safe", dark, nodes, kindOf, tierOf, shares: new Map([[1, { low: 600, medium: 200, high: 0 }]]) });
+    const alone = painter({ mode: "safe", dark, nodes, kindOf, tierOf, shares: new Map([[1, { low: 600, medium: 0, high: 0 }]]) });
+    const folder = { type: "child", node: 1, value: 1000, top: { rank: 0 } };
+    ok(lean.fill(folder) === alone.fill(folder), "two kinds of cache never mix into a third colour");
+    const some = painter({ mode: "safe", dark, nodes, kindOf, tierOf, shares: new Map([[1, { low: 0, medium: 0, high: 400 }]]) });
+    ok(some.fill(folder) === colors.neutral && some.levels(folder).length === 1, "less than half stays grey, but the legend still finds it");
+    ok(contrast(lean.fill(folder), colors.neutral) < 1.1, "and the lean stays slight");
   }
   const paint = painter({ mode: "safe", dark: false, nodes, kindOf, tierOf, shares: cacheShares(nodes) });
   ok(paint.levels({ type: "child", node: named(nodes, "app"), value: 1000 }).map(([tier, share]) => `${tier}${share}`).join() === "low0.26,medium0.7", "mixed folders show how much is cleanable");
   ok(paint.levels({ type: "child", node: named(nodes, "Movies"), value: 3000 }) === null, "personal folders stay plain");
+}
+
+// --- paint ---------------------------------------------------------------------------
+{
+  // A canvas that only remembers rectangles and words.
+  const record = (scale) => {
+    const calls = { rects: [], words: [] };
+    return { calls, getTransform: () => ({ a: scale }), measureText: (t) => ({ width: t.length * 6 }), fillRect(...r) { calls.rects.push(r); }, fillText(...t) { calls.words.push(t); } };
+  };
+  const kindOf = kinds(nodes);
+  const paint = painter({ mode: "safe", dark: false, nodes, kindOf, tierOf: (id) => nodes[id].t, shares: cacheShares(nodes) });
+  for (const scale of [1, 1.25, 1.5, 2]) {
+    const ctx = record(scale);
+    paintMap(ctx, { layout, paint, text: (b) => ({ name: b.file ? b.file.n : nodes[b.node].n, size: "1 GB" }) });
+    const whole = (v) => Math.abs(v * scale - Math.round(v * scale)) < 1e-6;
+    ok(ctx.calls.rects.every(([x, y, w, h]) => [x, y, x + w, y + h].every(whole)), `${scale}x: every edge is on a device pixel`);
+    ok(ctx.calls.words.some(([t]) => t === "a.mov") && !ctx.calls.words.some(([t]) => t.startsWith("tiny")), `${scale}x: large tiles are named`);
+    const snap = (v) => Math.round(v * scale) / scale;
+    ok(tilesOf(layout).every((b) => faceOf(b, snap).w > 0 && faceOf(b, snap).h > 0), `${scale}x: no tile is all line`);
+  }
+  const kindsOf = kinds(nodes);
+  for (const dark of [false, true]) for (const mode of ["safe", "kind", "age"]) {
+    // Every word, against the colour painted under it.
+    const ctx = record(2);
+    const faint = [];
+    const rects = [];
+    ctx.globalAlpha = 1;
+    ctx.fillRect = function fillRect(x, y, w, h) { rects.push([x, y, w, h, this.fillStyle]); };
+    ctx.fillText = function fillText(word, x, y) {
+      const under = rects.filter(([a, b, w, h]) => x >= a && x < a + w && y >= b && y < b + h).pop()[4];
+      if (this.globalAlpha !== 1 || contrast(this.fillStyle, under) < 4.5) faint.push(word);
+      this.calls.words.push([word]);
+    };
+    paintMap(ctx, { layout, paint: painter({ mode, dark, nodes, kindOf: kindsOf, tierOf: (id) => nodes[id].t, shares: cacheShares(nodes) }), text: (b) => ({ name: nodes[b.node].n, size: "1.0 GB" }) });
+    ok(ctx.calls.words.length > 5 && !faint.length, `${dark ? "dark" : "light"} ${mode}: names and sizes are drawn at 4.5 to 1 or better (${faint})`);
+  }
+  {
+    // Which words, and where.
+    const spec = tree({ n: "/", c: [
+      { n: "Movies", c: [{ n: "A001_C004_081712_long_take.mov", o: 5000 }, { n: "B", o: 2500 }, { n: "4f", o: 2500 }] },
+      { n: "Pictures", c: [{ n: "Library", o: 4000 }, { n: "uv", o: 3000 }] },
+    ] });
+    const map = layoutMap({ nodes: spec, files: new Map(), root: 0, width: 420, height: 700 });
+    const plain = painter({ mode: "safe", dark: false, nodes: spec, kindOf: kinds(spec), tierOf: () => null });
+    const label = (b) => ({ name: b.chain ? b.chain.map((id) => spec[id].n).join(" / ") : spec[b.node].n, size: "1 GB" });
+    const draw = (avoid) => { const ctx = record(1); const words = paintMap(ctx, { layout: map, paint: plain, text: label, avoid }); return { words: ctx.calls.words, map: words }; };
+    const free = draw();
+    const said = free.words.map(([word]) => word);
+    ok(said.filter((word) => word === "Movies").length === 1 && said.filter((word) => word === "Pictures").length === 1, `a large top folder is named once (${said})`);
+    ok(said.includes("uv") && !said.includes("4f") && !said.includes("B"), "short names count, shards do not");
+    ok(said.every((word) => !word.includes("…") || (word.length >= 15 && /^A001.*mov$/.test(word))), "a shortened name keeps both ends");
+    ok(free.map.size > 2 && [...free.map.keys()].every((b) => b.type !== "frame"), "the words are handed back by tile");
+    const bar = { x: 0, y: 0, w: 420, h: 52 };
+    const moved = draw([bar]);
+    ok(moved.words.every(([, , y]) => y - 12 >= bar.h), "no word sits under a floating bar");
+    ok(moved.words.some(([word]) => word === "Movies"), "the name moves below it instead");
+  }
+  const silent = record(2);
+  paintMap(silent, { layout, paint, text: () => ({ name: "", size: "" }) });
+  ok(silent.calls.words.length === 0, "a map can be drawn without words");
+  ok(radiusOf({ x: 0, y: 0, w: 10, h: 10 }, 12, layout).join() === "12,0,0,0" && radiusOf({ x: 0, y: 0, w: 1000, h: 700 }, 12, layout).join() === "12,12,12,12", "only the outside is rounded");
 }
 
 // --- size -----------------------------------------------------------------------------

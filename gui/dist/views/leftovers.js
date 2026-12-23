@@ -39,7 +39,7 @@ export default {
     const s = ctx.store.state;
     this.progress = null;
     const state = (node) => { this.shown = null; ui.fill(page, ui.h("div", { class: "view-center" }, node)); };
-    const start = (label) => ui.button({ label, variant: "primary", size: "lg", onClick: () => scan.start({ mode: "whole" }) });
+    const start = (label, variant = "primary") => ui.button({ label, variant, size: "lg", onClick: () => scan.start({ mode: "whole" }) });
 
     if (s.scanning && !s.payload) {
       this.progress = ui.progressState({ title: "Scanning", action: ui.button({ label: "Stop", onClick: () => scan.cancel() }) });
@@ -52,7 +52,7 @@ export default {
       return;
     }
     if (!s.payload) {
-      state(ui.emptyState({ icon: "leftovers", title: "Leftovers", message: "Folders that may belong to apps you no longer have, and projects you can rebuild. Scan to see them.", action: start("Scan") }));
+      state(ui.emptyState({ pet: true, title: "Leftovers", message: "Folders that may belong to apps you no longer have, and projects you can rebuild. Scan to see them.", action: start("Scan", "brand") }));
       return;
     }
     if (s.scanning && this.shown === s.payload && s.scanMode !== "cache") return; // keep the old results in place

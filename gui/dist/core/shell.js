@@ -1,4 +1,5 @@
 // Sidebar, toolbar, scan control, volume gauge and selection bar.
+import { logo } from "./brand.js";
 import { changeConfig } from "./config.js";
 import { count, human, plural } from "./format.js";
 import { summarizeGroups } from "./groups.js";
@@ -92,8 +93,9 @@ function buildSidebar(navigate) {
   const meter = h("div");
   const volume = h("button", { type: "button", class: "volume", onclick: () => navigate("overview") }, h("div", { class: "volume-line" }, h("b", null, "Storage"), free), meter);
   volume.hidden = true;
+  const mark = logo({ label: "CacheReaper" });
   fill(host,
-    h("div", { class: "sidebar-top", ...DRAG }),
+    h("div", { class: "sidebar-top", ...DRAG }, mark.el),
     !inTauri && store.state.platform === "macos" && h("div", { class: "traffic", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
     nav, h("div", { class: "sidebar-bottom" }, notice, volume, item("settings", "Settings", 99)));
 
@@ -109,7 +111,8 @@ function buildSidebar(navigate) {
       }
     },
     sync() {
-      const { payload, findings } = store.state;
+      const { payload, findings, scanning } = store.state;
+      mark.pet.setMood(scanning ? "scan" : "idle");
       const groups = summarizeGroups(findings);
       const stats = payload?.stats;
       const sizes = {

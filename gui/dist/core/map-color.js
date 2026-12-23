@@ -14,17 +14,19 @@ const KINDS = [
 const AGES = [["age0", "This month", 31], ["age1", "6 months", 183], ["age2", "1 year", 366], ["age3", "2 years", 731], ["age4", "Older", Infinity]];
 
 const LIGHT = {
-  base: "#ffffff", panel: ["#eceef1", "#e3e5e9", "#edeef1"], neutral: "#d0d2d9", quiet: 0.45, ink: "#1d1d1f", mix: 0.24, edge: "rgba(255,255,255,0.2)",
+  base: "#faf7f6", neutral: "#d6d0ce", quiet: 0.2, tones: [0, 0.07, -0.05, 0.13], lean: 0.15, wash: ["#007aff", 0.12],
   low: "#79c893", medium: "#efb95c", high: "#ec8882",
-  apps: "#a5bddd", developer: "#8fcac2", photos: "#ecb2bf", video: "#b4b2dc", audio: "#f0bd98", documents: "#e6d08c", archives: "#cbb9a0", system: "#b9bfca", other: "#d9dadf",
-  age0: "#d3d6db", age1: "#b5d1d3", age2: "#8dbcc0", age3: "#55959b", age4: "#266a72",
+  apps: "#a5bddd", developer: "#8fcac2", photos: "#ecb2bf", video: "#b4b2dc", audio: "#f0bd98", documents: "#e6d08c", archives: "#cbb9a0", system: "#b9bfca", other: "#dad5d3",
+  age0: "#d9d4d2", age1: "#b5d1d3", age2: "#8dbcc0", age3: "#55959b", age4: "#266a72",
 };
 const DARK = {
-  base: "#111113", panel: ["#212124", "#29292d", "#313135"], neutral: "#404046", quiet: 0.5, ink: "#f5f5f7", mix: 0.3, edge: "rgba(255,255,255,0.075)",
+  base: "#171213", neutral: "#474041", quiet: 0.2, tones: [0, -0.1, 0.05, -0.18], lean: 0.15, wash: ["#0060d0", 0.14],
   low: "#2f7f4b", medium: "#94620f", high: "#a63c40",
-  apps: "#44638f", developer: "#2b706a", photos: "#8f4a60", video: "#585494", audio: "#91562f", documents: "#776526", archives: "#6a5845", system: "#4b5260", other: "#3d3d43",
-  age0: "#35373b", age1: "#2f4b50", age2: "#2f656c", age3: "#377d86", age4: "#6fc0c9",
+  apps: "#44638f", developer: "#2b706a", photos: "#8f4a60", video: "#585494", audio: "#91562f", documents: "#776526", archives: "#6a5845", system: "#4b5260", other: "#443d3e",
+  age0: "#3d3738", age1: "#2f4b50", age2: "#2f656c", age3: "#35767f", age4: "#6fc0c9",
 };
+
+const SEAM = 0.6;
 
 export const palette = (dark) => (dark ? DARK : LIGHT);
 
@@ -51,6 +53,9 @@ export function inkOn(fill) {
   if (!inks.has(fill)) inks.set(fill, contrast(fill, "#16161a") >= contrast(fill, "#ffffff") ? "#16161a" : "#ffffff");
   return inks.get(fill);
 }
+
+/** How much a tile brightens under the pointer. Less where the words are white, so they stay readable. */
+export const liftOf = (fill) => (inkOn(fill) === "#ffffff" ? 0.08 : 0.24);
 
 // ---- kind -----------------------------------------------------------------
 
@@ -120,19 +125,19 @@ export function ageKey(mtime, now) {
 
 /**
  * Colour key of every block: a palette name, or null for plain.
- * `tierOf(node)` is the risk tier of a folder or whatever claimed it.
+ * `tierOf(node)` is the risk tier of a folder or whatever claimed it. `sharp`
+ * draws every line in the full base colour, for people who ask for more contrast.
  */
-export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(), now = Date.now() / 1000 }) {
+export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(), now = Date.now() / 1000, sharp = false }) {
   const colors = palette(dark);
   const key = (block) => {
-    if (block.type === "rest") return mode === "safe" ? tierOf(block.node) : null;
     if (mode === "safe") return tierOf(block.node);
     if (mode === "kind") return block.type === "file" ? kindOf.ofFile(block.file) : kindOf.ofNode(block.node);
     return block.type === "frame" ? null : ageKey(block.type === "file" ? block.file.m : nodes[block.node].m, now);
   };
   const fills = new Map();
   const cached = (name, make) => { if (!fills.has(name)) fills.set(name, make()); return fills.get(name); };
-  /** Caches inside a plain folder: [tier, share of the block] from the bottom up. */
+  /** Caches inside a plain folder: [tier, share of the block]. */
   const levels = (block) => {
     if (mode !== "safe" || (block.type !== "child" && block.type !== "rest") || tierOf(block.node)) return null;
     const sum = { low: 0, medium: 0, high: 0 };
@@ -151,21 +156,23 @@ export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(),
     matches: (block, name) => key(block) === name || Boolean(name && levels(block)?.some(([tier]) => tier === name)),
     fill(block) {
       const name = key(block);
-      const colored = name && name !== "other" ? colors[name] : null;
-      if (block.type === "frame") {
-        const level = Math.min(block.depth, colors.panel.length) - 1;
-        const panel = colors.panel[level];
-        return colored ? cached(`p${level}${name}`, () => mix(panel, colored, colors.mix)) : panel;
-      }
-      const solid = colored || (name === "other" ? colors.other : colors.neutral);
-      if (block.type === "rest" || block.type === "own") {
-        const level = Math.min(Math.max(block.depth - 1, 1), colors.panel.length) - 1;
-        return cached(`q${level}${name}`, () => mix(solid, colors.panel[level], colors.quiet));
-      }
-      // Neighbours of one colour differ by a breath, so edges stay visible.
-      const step = (block.node * 7 + (block.file ? block.file.n.length : 0)) % 5;
-      return cached(`t${name}${step}`, () => mix(solid, step % 2 ? "#ffffff" : "#000000", step * (dark ? 0.013 : 0.012)));
+      const rank = (block.top?.rank || 0) % colors.tones.length;
+      const quiet = !name && (block.type === "rest" || block.type === "own");
+      const plain = cached(`${name}${rank}${quiet}`, () => {
+        const solid = (name && colors[name]) || colors.neutral;
+        // Top folders differ by a breath, so a large area of one colour has shape.
+        const tone = colors.tones[rank];
+        const toned = mix(solid, tone > 0 ? "#ffffff" : "#000000", Math.abs(tone));
+        return quiet ? mix(toned, colors.base, colors.quiet) : toned;
+      });
+      // A plain folder that is mostly one kind of cache leans a little towards
+      // it. One only: two together make a colour the legend does not have. With
+      // less inside it stays grey, or a dense map turns into pale bands.
+      const most = (levels(block) || []).reduce((best, part) => (!best || part[1] > best[1] ? part : best), null);
+      return most && most[1] >= 0.5 ? mix(plain, colors[most[0]], most[1] * colors.lean) : plain;
     },
+    /** The line beside a tile: its own colour, most of the way to the base. */
+    seam: (fill) => cached(`s${fill}`, () => mix(fill, colors.base, sharp ? 1 : SEAM)),
   };
 }
 

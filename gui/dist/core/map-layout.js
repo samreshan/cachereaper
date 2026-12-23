@@ -1,23 +1,30 @@
 // Turns the folder tree into rectangles for the disk map. Pure: no DOM, no
 // store, so node can test it (gui/tests/map.test.mjs).
 //
+// Tiles touch: they cover the whole area and neighbours share an edge. The line
+// between two tiles belongs to the one on its left or above, see `seam`.
+//
 // Block types:
-//   frame  a folder drawn as a titled container with its contents inside
+//   frame  a folder whose contents are drawn. It has no picture of its own: its
+//          tiles cover it completely
 //   child  a folder drawn as one tile. The only type counted when a drag box is
 //          rolled up to folders
 //   file   one large file. `node` is the folder that holds it
 //   own    the other files directly in a folder, plus small folders folded into
 //          it. Clicking means the folder; never counted in the roll-up
 //   rest   items too small to draw. Stands for many, so it is inert
+//
+// Every block also has
+//   top    the block of the top folder it is in (itself at depth 1)
+//   rank   depth 1 only: 0 for the largest, 1 for the next
+//   seam   [right, bottom] width of its dividing lines: 1 inside a top folder,
+//          2 between top folders, 0 at the edge of the map
 import { squarify } from "../treemap.js";
 
 const MIN_AREA = 190;
-const MIN_FRAME = [[84, 54], [92, 58], [104, 66], [120, 76]];
+const MIN_FRAME = [[48, 36], [48, 36], [56, 40], [64, 48]];
 // A known cache is one thing to choose, so it stays whole until it is large.
 const MIN_CLAIMED_FRAME = [168, 112];
-const HEADER = [24, 21, 19];
-const PADDING = [4, 3, 2];
-const GAPS = [4, 2, 1];
 const MAX_DEPTH = 10;
 
 const at = (table, depth) => table[Math.min(depth, table.length - 1)];
@@ -57,10 +64,10 @@ export function canOpen(nodes, files, id) {
 }
 
 /**
- * A run of folders that each hold just one folder reads as one title,
- * "Data / Library", instead of a box in a box in a box.
+ * A run of folders that each hold just one folder reads as one, "Data / Library":
+ * they would all cover the same area.
  */
-function follow(nodes, files, id) {
+export function follow(nodes, files, id) {
   const chain = [id];
   let last = id;
   for (let hop = 0; hop < 32; hop += 1) {
@@ -83,6 +90,20 @@ export function layoutMap({ nodes, files, root, width, height, inset = 0 }) {
   const layout = { root, width, height, blocks: [], byNode: new Map(), drawnUnder: new Map() };
   if (!nodes[root] || width < 8 || height < 8) return layout;
   const { blocks, byNode, drawnUnder } = layout;
+  const area = { x: inset, y: inset, w: width - inset * 2, h: height - inset * 2 };
+  let ranks = 0;
+
+  /** Give a block its top folder and its lines. */
+  const settle = (block, top) => {
+    block.top = top || block;
+    if (!top) { block.rank = ranks; ranks += 1; }
+    const line = (end, edge, topEnd) => (end >= edge ? 0 : end === topEnd ? 2 : 1);
+    block.seam = [
+      line(block.x + block.w, area.x + area.w, block.top.x + block.top.w),
+      line(block.y + block.h, area.y + area.h, block.top.y + block.top.h),
+    ];
+    return block;
+  };
 
   const add = (block) => {
     blocks.push(block);
@@ -116,19 +137,15 @@ export function layoutMap({ nodes, files, root, width, height, inset = 0 }) {
     return shown;
   };
 
-  const fill = (id, box, depth) => {
-    const gap = at(GAPS, depth);
-    // One gap wider and taller, because every block gives its last gap away.
-    const cells = squarify(drawable(id, box.w, box.h), { x: box.x, y: box.y, w: box.w + gap, h: box.h + gap });
-    for (const { item, x, y, w, h } of cells) {
-      // Whole pixels, so every separation line is equally sharp.
+  const fill = (id, box, depth, top) => {
+    for (const { item, x, y, w, h } of squarify(drawable(id, box.w, box.h), box)) {
+      // Whole pixels. Both sides of an edge round the same number, so they meet.
       const left = Math.round(x);
-      const top = Math.round(y);
-      const block = {
-        ...item, depth: depth + 1, x: left, y: top,
-        w: Math.round(x + w) - gap - left, h: Math.round(y + h) - gap - top,
-      };
-      if (block.w < 1 || block.h < 1) continue;
+      const right = Math.round(x + w);
+      const upper = Math.round(y);
+      const lower = Math.round(y + h);
+      if (right <= left || lower <= upper) continue;
+      const block = settle({ ...item, depth: depth + 1, x: left, y: upper, w: right - left, h: lower - upper }, top);
       if (item.type !== "child" || !frame(block, depth)) add(block);
     }
   };
@@ -139,18 +156,16 @@ export function layoutMap({ nodes, files, root, width, height, inset = 0 }) {
     if (block.w < minW || block.h < minH || !canOpen(nodes, files, block.node)) return false;
     const chain = follow(nodes, files, block.node);
     const inner = chain[chain.length - 1];
-    const head = at(HEADER, depth);
-    const pad = at(PADDING, depth);
-    const body = { x: block.x + pad, y: block.y + head, w: block.w - pad * 2, h: block.h - head - pad };
-    const shown = drawable(inner, body.w, body.h);
-    if (!shown.some((item) => item.type === "child" || item.type === "file")) return false;
-    add({ ...block, type: "frame", chain, head, body });
-    fill(inner, body, depth + 1);
+    if (!drawable(inner, block.w, block.h).some((item) => item.type === "child" || item.type === "file")) return false;
+    block.type = "frame";
+    block.chain = chain;
+    add(block);
+    fill(inner, block, depth + 1, block.top);
     return true;
   };
 
-  if (canOpen(nodes, files, root)) fill(root, { x: inset, y: inset, w: width - inset * 2, h: height - inset * 2 }, 0);
-  else add({ type: "child", node: root, value: nodes[root].s, depth: 1, x: inset, y: inset, w: width - inset * 2, h: height - inset * 2 });
+  if (canOpen(nodes, files, root)) fill(root, area, 0, null);
+  else add(settle({ type: "child", node: root, value: nodes[root].s, depth: 1, ...area }, null));
   return layout;
 }
 
@@ -195,7 +210,7 @@ export function cachesInside(nodes, claimed, folders) {
   return out;
 }
 
-/** The deepest block at a point, or null in a gap. */
+/** The deepest block at a point, or null outside the map. */
 export function blockAt(layout, x, y) {
   for (let i = layout.blocks.length - 1; i >= 0; i -= 1) {
     const b = layout.blocks[i];

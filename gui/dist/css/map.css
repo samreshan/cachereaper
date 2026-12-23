@@ -71,8 +71,8 @@
   z-index: 30;
   top: 0;
   left: 0;
-  width: max-content;
-  max-width: 320px;
+  /* One width, so the card does not jitter from tile to tile. */
+  width: 292px;
   padding: 10px 12px;
   border-radius: 12px;
   background: var(--glass-solid);
@@ -82,18 +82,20 @@
   color: var(--ink-2);
   pointer-events: none;
   opacity: 0;
-  transition: opacity var(--fast) linear;
+  transition: opacity 80ms linear;
 }
 .map-tip.is-open { opacity: 1; }
 .map-tip-head { display: flex; align-items: baseline; justify-content: space-between; color: var(--ink); font-size: var(--text-md); }
 .map-tip-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .map-tip-head span { flex: none; margin-left: 18px; font-weight: 500; }
-.map-tip-path { margin-top: 1px; word-break: break-word; overflow-wrap: anywhere; }
-.map-tip-meta { margin-top: 5px; font-variant-numeric: tabular-nums; }
+.map-tip-path { margin-top: 1px; overflow-wrap: anywhere; word-break: break-word; }
+.map-tip-path:empty, .map-tip-meta:empty { display: none; }
+.map-tip-meta { margin-top: 1px; font-variant-numeric: tabular-nums; }
 .map-tip-note { margin-top: 7px; padding-top: 7px; border-top: 0.5px solid var(--hairline-strong); }
 .map-tip-note:empty { display: none; }
 .map-tip-rule { display: flex; align-items: center; margin-bottom: 3px; color: var(--ink); font-weight: 500; }
 .map-tip-rule > * + * { margin-left: 8px; }
+.map-tip-hint { margin-top: 5px; color: var(--ink); }
 .map-tip-hint:empty { display: none; }
 
 .map-unread { padding: 4px 2px; font-size: var(--text-sm); }

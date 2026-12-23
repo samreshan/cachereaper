@@ -141,6 +141,7 @@ class Element extends Node {
   get textContent() { return this.childNodes.map((node) => node.textContent).join(""); }
   set textContent(value) { for (const node of [...this.childNodes]) node.remove(); if (value !== "") this.append(String(value)); }
   append(...nodes) { for (const node of nodes) this.insertBefore(node instanceof Node ? node : new Text(node), null); }
+  appendChild(node) { return this.insertBefore(node, null); }
   prepend(...nodes) { const first = this.firstChild; for (const node of nodes) this.insertBefore(node instanceof Node ? node : new Text(node), first); }
   insertBefore(node, before) { node.remove(); node.parentNode = this; this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, node); return node; }
   replaceWith(node) { const parent = this.parentNode; parent.insertBefore(node, this); this.remove(); }
@@ -209,7 +210,7 @@ const globals = {
   cancelAnimationFrame: (id) => clearTimeout(id),
   getComputedStyle: () => ({ overflowY: "auto", getPropertyValue: () => "#888888" }),
   ResizeObserver: class { observe() {} disconnect() {} },
-  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 };
 globals.document = Object.assign(target(), {
   documentElement: new Element("html"), body: new Element("body"), activeElement: null,
@@ -218,6 +219,9 @@ globals.document = Object.assign(target(), {
   querySelector: (selector) => globals.document.documentElement.querySelector(selector),
 });
 globals.window = Object.assign(target(), { innerWidth: 1200, innerHeight: 800, devicePixelRatio: 1, matchMedia: globals.matchMedia, ResizeObserver: globals.ResizeObserver });
+// Every pet is watched while it lives, so this set is the pets still running.
+const petsAlive = new Set();
+globals.window.IntersectionObserver = class { observe(el) { petsAlive.add(el); } unobserve(el) { petsAlive.delete(el); } disconnect() { petsAlive.clear(); } };
 for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 document.documentElement.append(document.body);
 document.documentElement.setAttribute("data-platform", "macos");
@@ -286,6 +290,7 @@ const DELETES = /\b(clean|delete|remove|trash|quarantine)\b/i;
 await part("start screen", async () => {
   const view = byId("view-overview");
   ok(!made("scan_request").length, "opening the app scans nothing");
+  ok(petsAlive.size === 2 && view.querySelector(".reaper"), "he sleeps on the start screen, besides the logo");
   ok(find(view, "Scan home folder"), "the start screen offers the home folder");
   ok(/Scanning only reads. Nothing is deleted until you confirm/.test(textOf(view)), "the start screen says a scan is read-only");
   button(view, "Scan something else").click();
@@ -415,6 +420,8 @@ await part("cleaning", async () => {
   box = await sheet("second review");
   confirm().click();
   await until(() => find(box, "Done"), "second receipt");
+  ok(/laid to rest/.test(textOf(box)) && /left alone/.test(textOf(box)) && /^[\d.]+ \w+ cleaned$/.test(box.querySelector(".sheet").getAttribute("aria-label")), "the receipt title has the joke, its text and the dialog's name are plain");
+  ok(box.querySelector(".reaper"), "he is on the receipt");
   ok(/Changed since the scan/.test(textOf(box)), "items left alone are listed with the reason");
   await idle();
   closeAll();
@@ -684,6 +691,39 @@ await part("updates", async () => {
   ok(!made("update_install").length, "an update is never installed by itself");
   card.click();
   await until(() => made("update_install").length, "install");
+});
+
+await part("the reaper", async () => {
+  const { pet, logo } = await import("../dist/core/brand.js");
+  const { ui } = await import("../dist/core/ui.js");
+  closeAll();
+  await pause(300);
+  ok([...petsAlive].every((el) => el.isConnected), "after every section and sheet above, no pet outlived its place");
+  const others = petsAlive.size;
+  const host = h("div");
+  byId("views").append(host);
+  ui.fill(host, ui.emptyState({ pet: true, title: "Empty" }), logo().el, h("p", null, pet({ size: 32 }).el));
+  ok(petsAlive.size === others + 3, "three more pets");
+  ui.fill(host, "gone");
+  ok(petsAlive.size === others, "replacing what holds them stops them");
+  host.remove();
+  const box = ui.sheet({ label: "Test", content: pet({ size: 32 }).el });
+  ok(petsAlive.size === others + 1, "one in a sheet");
+  box.close();
+  await pause(300);
+  ok(petsAlive.size === others, "closing the sheet stops it");
+  ok(!ui.errorState({ title: "Broken" }).querySelector(".reaper") && !ui.emptyState({ title: "No matches", compact: true }).querySelector(".reaper"), "he stays out of errors and small messages");
+
+  const view = go("settings");
+  button(view, "About").click();
+  const art = view.querySelector(".about-logo");
+  const before = calls.length;
+  for (let i = 0; i < 6; i += 1) art.click();
+  ok(!/Boo/.test(textOf(byId("toasts"))), "six clicks do nothing");
+  art.click();
+  ok(/Boo\. Nothing was touched\./.test(textOf(byId("toasts"))) && calls.length === before, "seven startle him and run no command");
+  button(view, "Appearance").click();
+  ok(petsAlive.size === [...petsAlive].filter((el) => el.isConnected).length, "leaving About stops him");
 });
 
 // ---- frontend and backend agree -------------------------------------------------

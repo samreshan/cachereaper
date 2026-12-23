@@ -18,6 +18,7 @@ h1, h2, h3, p, ul { margin: 0; padding: 0; }
 ul { list-style: none; }
 .tabular { font-variant-numeric: tabular-nums; }
 .selectable { -webkit-user-select: text; user-select: text; cursor: text; }
+::selection { background: var(--selection); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 :focus:not(:focus-visible) { outline: none; }
@@ -59,7 +60,8 @@ ul { list-style: none; }
   box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 0.5px var(--glass-line), var(--shadow-glass);
   transition: opacity var(--normal) var(--ease), transform var(--normal) var(--ease);
 }
-.sidebar-top { height: 48px; flex: none; }
+/* Window buttons, then the logo. All of it drags the window. */
+.sidebar-top { flex: none; padding: 48px 0 14px 18px; }
 .sidebar-nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 10px 8px; }
 .nav-section { padding: 0 10px; margin: 14px 0 4px; font-size: var(--text-xs); font-weight: 600; color: var(--ink-2); }
 .nav-item {
@@ -79,7 +81,7 @@ ul { list-style: none; }
 .nav-item:hover { background: var(--fill); }
 .nav-item:active { background: var(--fill-press); }
 .nav-item[aria-current="page"] { background: var(--fill-hover); font-weight: 600; }
-.nav-item[aria-current="page"] .icon { color: var(--blue); }
+.nav-item[aria-current="page"] .icon { color: var(--brand-ink); }
 .nav-item[aria-current="page"] .nav-size { color: var(--ink); font-weight: 500; }
 
 .sidebar-bottom { flex: none; padding: 6px 10px 10px; }
@@ -91,8 +93,9 @@ ul { list-style: none; }
 /* A short window: every section stays in view, even with a notice card. */
 @media (max-height: 740px) {
   .sidebar-nav { padding-bottom: 4px; }
-  .nav-item { height: 28px; }
+  .nav-item { height: 27px; }
   .nav-section { margin: 8px 0 2px; }
+  .sidebar-top { padding-top: 42px; padding-bottom: 8px; }
 }
 
 /* Stand-in window buttons, browser preview only. */
@@ -105,7 +108,7 @@ ul { list-style: none; }
 :root[data-platform="windows"] .sidebar,
 :root[data-platform="linux"] .sidebar { border-radius: 0; box-shadow: inset -1px 0 0 var(--hairline); }
 :root[data-platform="windows"] .sidebar-top,
-:root[data-platform="linux"] .sidebar-top { height: 14px; }
+:root[data-platform="linux"] .sidebar-top { padding-top: 16px; }
 
 /* With system glass the window is clear behind the page. This paints all of it
    except a hole the shape of the sidebar, where the native material shows. The

@@ -32,6 +32,61 @@ pub struct ReceiptItem {
     pub reason: String,
 }
 
+/// Written just before a removal starts; the `ReceiptItem` that follows says how
+/// it ended. One with no item after it is a removal that was cut short. The CLI
+/// and versions before 3.0 do not write these, and their receipts read as before.
+///
+/// The path is called `target`, not `path`: versions before 3.0 take any line of
+/// an unknown kind that has a `path` for something that was removed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiptStarted {
+    pub schema: u32,
+    pub kind: String,
+    pub at: u128,
+    pub target: String,
+    pub rule: String,
+    pub tier: String,
+    pub label: String,
+    pub regen: String,
+    pub estimated_bytes: u64,
+}
+
+const CUT_SHORT: &str =
+    "CacheReaper stopped while this was being removed. Part of it may already be gone.";
+
+impl ReceiptStarted {
+    pub fn new(target: &crate::guard::Target) -> Self {
+        ReceiptStarted {
+            schema: RECEIPT_SCHEMA,
+            kind: "started".to_string(),
+            at: now_millis(),
+            target: target.path.to_string_lossy().into_owned(),
+            rule: target.rule_id.clone(),
+            tier: target.tier.clone(),
+            label: target.label.clone(),
+            regen: target.regen.clone(),
+            estimated_bytes: target.size,
+        }
+    }
+
+    /// Reported as `skipped`, like a removal that failed part way: it was not
+    /// cleaned, its size is not counted, and the reason says what happened.
+    fn cut_short(self) -> ReceiptItem {
+        ReceiptItem {
+            schema: self.schema,
+            kind: "item".to_string(),
+            path: self.target,
+            rule: self.rule,
+            tier: self.tier,
+            label: self.label,
+            regen: self.regen,
+            estimated_bytes: self.estimated_bytes,
+            status: "skipped".to_string(),
+            reason: CUT_SHORT.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiptSummary {
     pub schema: u32,
@@ -147,6 +202,14 @@ pub fn action_history_from(dir: &Path) -> Result<Vec<ActionHistoryEntry>, String
             } else {
                 "interrupted"
             };
+            // Without a summary, count what is known to be gone, not everything
+            // that was going to be cleaned.
+            let removed_bytes = receipt
+                .items
+                .iter()
+                .filter(|item| item.status == "removed")
+                .map(|item| item.estimated_bytes)
+                .sum();
             ActionHistoryEntry {
                 id: receipt.receipt_id,
                 at: receipt
@@ -159,9 +222,7 @@ pub fn action_history_from(dir: &Path) -> Result<Vec<ActionHistoryEntry>, String
                 estimated_bytes: receipt
                     .summary
                     .as_ref()
-                    .map_or(receipt.estimated_bytes, |summary| {
-                        summary.estimated_removed_bytes
-                    }),
+                    .map_or(removed_bytes, |summary| summary.estimated_removed_bytes),
                 actual_free_space_change: receipt
                     .summary
                     .as_ref()
@@ -255,7 +316,8 @@ pub fn action_history_from(dir: &Path) -> Result<Vec<ActionHistoryEntry>, String
 fn parse_receipt(path: &Path, file_name: &str) -> std::io::Result<Option<Receipt>> {
     let file = std::fs::File::open(path)?;
     let mut header: Option<ReceiptHeader> = None;
-    let mut items = Vec::new();
+    let mut items: Vec<ReceiptItem> = Vec::new();
+    let mut started: Option<ReceiptStarted> = None;
     let mut summary = None;
     let mut malformed = 0usize;
     let mut legacy_started = 0u128;
@@ -274,8 +336,21 @@ fn parse_receipt(path: &Path, file_name: &str) -> std::io::Result<Option<Receipt
                 Ok(value) => header = Some(value),
                 Err(_) => malformed += 1,
             },
-            Some("item") => match serde_json::from_value(value) {
-                Ok(value) => items.push(value),
+            Some("started") => match serde_json::from_value(value) {
+                Ok(value) => items.extend(started.replace(value).map(ReceiptStarted::cut_short)),
+                Err(_) => malformed += 1,
+            },
+            Some("item") => match serde_json::from_value::<ReceiptItem>(value) {
+                Ok(value) => {
+                    // Its own start, unless that one never ended.
+                    items.extend(
+                        started
+                            .take()
+                            .filter(|started| started.target != value.path)
+                            .map(ReceiptStarted::cut_short),
+                    );
+                    items.push(value);
+                }
                 Err(_) => malformed += 1,
             },
             Some("summary") => match serde_json::from_value(value) {
@@ -305,6 +380,8 @@ fn parse_receipt(path: &Path, file_name: &str) -> std::io::Result<Option<Receipt
             _ => malformed += 1,
         }
     }
+
+    items.extend(started.map(ReceiptStarted::cut_short));
 
     if let Some(header) = header {
         let complete = summary
@@ -448,6 +525,72 @@ mod tests {
                 .complete
         );
         assert!(history.iter().find(|receipt| receipt.legacy).is_some());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn write_receipt(dir: &Path, lines: &[serde_json::Value]) {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(dir.join("receipt-x.jsonl"), text).unwrap();
+    }
+
+    fn header() -> serde_json::Value {
+        serde_json::json!({"schema":1,"kind":"header","receipt_id":"x","started_at":2,"root":"/tmp","estimated_bytes":12,"free_before":10})
+    }
+
+    fn started(path: &str) -> serde_json::Value {
+        serde_json::json!({"schema":1,"kind":"started","at":3,"target":path,"rule":"r","tier":"low","label":"Cache","regen":"npm install","estimated_bytes":4})
+    }
+
+    fn removed(path: &str) -> serde_json::Value {
+        serde_json::json!({"schema":1,"kind":"item","path":path,"rule":"r","tier":"low","label":"Cache","regen":"npm install","estimated_bytes":4,"status":"removed","reason":""})
+    }
+
+    #[test]
+    fn a_removal_that_was_cut_short_shows_in_history() {
+        let dir = fixture();
+        write_receipt(
+            &dir,
+            &[
+                header(),
+                started("/tmp/a"),
+                removed("/tmp/a"),
+                started("/tmp/b"),
+            ],
+        );
+
+        let entry = &action_history_from(&dir).unwrap()[0];
+        assert_eq!(entry.state, "interrupted");
+        assert_eq!(entry.warning, None);
+        assert_eq!(entry.estimated_bytes, 4, "only what is known to be gone");
+        let items: Vec<_> = entry
+            .items
+            .iter()
+            .map(|item| (item.path.as_str(), item.state.as_str()))
+            .collect();
+        assert_eq!(items, [("/tmp/a", "removed"), ("/tmp/b", "skipped")]);
+        assert_eq!(entry.items[1].detail, CUT_SHORT);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_start_line_whose_end_was_lost_does_not_hide_the_next_item() {
+        let dir = fixture();
+        write_receipt(&dir, &[header(), started("/tmp/a"), removed("/tmp/b")]);
+        let receipt = &read_history_from(&dir).unwrap()[0];
+        assert_eq!(receipt.items[0].reason, CUT_SHORT);
+        assert_eq!(receipt.items[1].path, "/tmp/b");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// What cachereaper.py and versions before 3.0 write.
+    #[test]
+    fn receipts_without_start_lines_read_as_before() {
+        let dir = fixture();
+        let summary = serde_json::json!({"schema":1,"kind":"summary","finished_at":3,"removed_count":1,"skipped_count":0,"estimated_removed_bytes":4,"free_after":14,"signed_free_space_change":4,"complete":true});
+        write_receipt(&dir, &[header(), removed("/tmp/a"), summary]);
+        let receipt = &read_history_from(&dir).unwrap()[0];
+        assert!(receipt.complete && receipt.parse_warning.is_none());
+        assert_eq!(receipt.items.len(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 

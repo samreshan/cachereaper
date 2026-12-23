@@ -3,8 +3,7 @@ import { inkOn } from "./map-color.js";
 
 const FAMILY = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 const FACES = {
-  head0: `600 12px ${FAMILY}`, head1: `600 11px ${FAMILY}`, size: `400 11px ${FAMILY}`,
-  small: `500 11px ${FAMILY}`, medium: `600 13px ${FAMILY}`, large: `600 15px ${FAMILY}`, figure: `400 13px ${FAMILY}`,
+  small: `500 11px ${FAMILY}`, medium: `600 13px ${FAMILY}`, region: `600 15px ${FAMILY}`, figure: `400 13px ${FAMILY}`,
 };
 
 const widths = new Map();
@@ -20,119 +19,183 @@ function widthOf(ctx, face, text) {
   return width;
 }
 
-/** Shorten to fit, or "" when fewer than three letters would survive. */
-function fit(ctx, face, text, room) {
+/**
+ * The text if it fits. With `least`, it may be shortened in the middle to that
+ * many letters or more: names differ at the end as often as at the start.
+ */
+function fit(ctx, face, text, room, least = 0) {
   if (widthOf(ctx, face, text) <= room) return text;
-  let low = 0;
-  let high = Math.min(text.length, Math.ceil(room / 3));
+  if (!least) return "";
+  const letters = Array.from(text);
+  const cut = (keep) => {
+    const tail = Math.floor(keep * 0.45);
+    return `${letters.slice(0, keep - tail).join("").replace(/[\s._-]+$/, "")}…${letters.slice(letters.length - tail).join("").replace(/^[\s._-]+/, "")}`;
+  };
+  let low = least - 1;
+  let high = Math.min(letters.length - 2, Math.ceil(room / 3));
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (widthOf(ctx, face, `${text.slice(0, middle)}…`) <= room) low = middle;
+    if (widthOf(ctx, face, cut(middle)) <= room) low = middle;
     else high = middle - 1;
   }
-  return low < 3 ? "" : `${text.slice(0, low).trimEnd()}…`;
+  return low < least ? "" : cut(low);
 }
 
+/** Adds a rectangle to the path. `radius` is one number, or [top left, top right, bottom right, bottom left]. */
 export function roundRect(ctx, x, y, w, h, radius) {
-  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  const limit = Math.max(0, Math.min(w, h) / 2);
+  const [a, b, c, d] = (Array.isArray(radius) ? radius : [radius, radius, radius, radius]).map((r) => Math.max(0, Math.min(r, limit)));
   ctx.beginPath();
-  if (r < 0.5) { ctx.rect(x, y, w, h); return; }
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  if (a + b + c + d < 0.5) { ctx.rect(x, y, w, h); return; }
+  ctx.moveTo(x + a, y);
+  ctx.arcTo(x + w, y, x + w, y + h, b);
+  ctx.arcTo(x + w, y + h, x, y + h, c);
+  ctx.arcTo(x, y + h, x, y, d);
+  ctx.arcTo(x, y, x + w, y, a);
   ctx.closePath();
 }
 
-export function radiusOf(block, outer) {
-  if (block.depth === 1) return Math.max(5, outer);
-  return block.type === "frame" ? 6 : Math.min(4, Math.min(block.w, block.h) / 5);
+/** Corners of a block: square, except where it meets a rounded corner of the whole map. */
+export function radiusOf(block, outer, { width, height }) {
+  const left = block.x <= 0;
+  const top = block.y <= 0;
+  const right = block.x + block.w >= width;
+  const bottom = block.y + block.h >= height;
+  return [top && left, top && right, bottom && right, bottom && left].map((meets) => (meets ? outer : 0));
+}
+
+/** Rounds to whole device pixels, whatever the display scale. */
+export function pixels(ctx) {
+  const scale = ctx.getTransform().a || 1;
+  return (value) => Math.round(value * scale) / scale;
+}
+
+/** The part of a block that carries colour: all of it but its own dividing lines. */
+export function faceOf(block, snap) {
+  const x = snap(block.x);
+  const y = snap(block.y);
+  const [right, bottom] = block.seam || [0, 0];
+  return { x, y, w: Math.max(0, snap(block.x + block.w) - x - snap(right)), h: Math.max(0, snap(block.y + block.h) - y - snap(bottom)) };
 }
 
 /**
  * @param {CanvasRenderingContext2D} ctx already scaled for the display
- * @param {{ layout: object, paint: object, text: (block) => {name: string, size: string}, corner?: {w: number, h: number}|null, radius?: number }} options
- *   corner: space at the top left that labels must leave free (window buttons)
+ * @param {{ layout: object, paint: object, text: (block) => {name: string, size: string}, avoid?: {x: number, y: number, w: number, h: number}[] }} options
+ *   avoid: places that labels must leave free (window buttons, a floating bar)
+ * @returns {Map<object, object>} the words on each tile, for writeLabel()
  */
-export function paintMap(ctx, { layout, paint, text, corner = null, radius = 8 }) {
+export function paintMap(ctx, { layout, paint, text, avoid = [] }) {
   const { colors } = paint;
+  const snap = pixels(ctx);
   ctx.globalAlpha = 1;
   ctx.fillStyle = colors.base;
   ctx.fillRect(0, 0, layout.width, layout.height);
-  ctx.textBaseline = "alphabetic";
-
-  // Always at full strength: inkOn() leaves no room to fade. Weight and size set the order.
-  const label = (face, value, x, y, room, align = "left") => {
-    const shown = fit(ctx, face, value, room);
-    if (!shown) return 0;
-    ctx.font = FACES[face];
-    ctx.textAlign = align;
-    ctx.fillText(shown, x, y);
-    return widthOf(ctx, face, shown);
-  };
-
+  const words = new Map();
+  const least = regionOf(layout);
+  const holders = new Map(); // corner -> the innermost large folder that starts there
   for (const block of layout.blocks) {
-    const { x, y, w, h } = block;
-    const fill = paint.fill(block);
-    ctx.fillStyle = fill;
-    roundRect(ctx, x, y, w, h, radiusOf(block, radius));
-    ctx.fill();
-
-    // A plain folder with caches inside fills up from the bottom by their share.
-    const levels = paint.levels(block);
-    if (levels) {
-      ctx.save();
-      ctx.clip();
-      const labelled = w >= 44 && h >= 19;
-      let floor = y + h;
-      for (const [tier, share] of levels) {
-        let next = floor - Math.max(1, Math.round(h * share));
-        // Do not draw an edge through the words.
-        if (labelled && next > y + 4 && next < y + 36) next = next < y + 18 || h < 44 ? y + 4 : y + 36;
-        next = Math.min(floor, next);
-        ctx.fillStyle = colors[tier];
-        ctx.fillRect(x, next, w, floor - next);
-        floor = next;
-      }
-      ctx.restore();
-    }
-
-    const ink = inkOn(fill);
-    let left = x + (block.depth === 1 ? 9 : 7);
-    if (corner && x < corner.w && y < corner.h) left = Math.max(left, corner.w);
-    const right = x + w - (block.depth === 1 ? 9 : 7);
-
     if (block.type === "frame") {
-      ctx.fillStyle = ink;
-      const face = block.depth === 1 ? "head0" : "head1";
-      const base = y + Math.round(block.head / 2) + 4;
-      const { name, size } = text(block);
-      const sizeWidth = widthOf(ctx, "size", size);
-      const room = right - left - sizeWidth - 10;
-      // The name matters more than the size.
-      const both = room > 40 && (w > 170 || widthOf(ctx, face, name) <= room);
-      const used = label(face, name, left, base, both ? room : right - left);
-      if (used && both) label("size", size, right, base, sizeWidth + 1, "right");
+      if (block.w * block.h >= least) holders.set(`${block.x},${block.y}`, block);
       continue;
     }
+    const face = faceOf(block, snap);
+    const { x, y, w, h } = face;
+    const fill = paint.fill(block);
 
-    // Light along the top edge, on tiles large enough to look solid.
-    if (w > 26 && h > 18 && block.type !== "rest") {
-      ctx.fillStyle = colors.edge;
-      ctx.fillRect(x + 4, y, w - 8, 1);
-    }
-    if (w < 44 || h < 19) continue;
-    ctx.fillStyle = ink;
-    const { name, size } = text(block);
-    const quiet = block.type === "rest" || block.type === "own";
-    const big = !quiet && w > 150 && h > 84;
-    const face = big ? (w > 250 && h > 150 ? "large" : "medium") : "small";
-    const line = face === "large" ? 19 : face === "medium" ? 17 : 14;
-    const base = y + (big ? line + 5 : h < 26 ? Math.round(h / 2) + 4 : 16);
-    const inset = big ? 4 : 0;
-    const used = label(face, name, left + inset, base, right - left - inset);
-    if (used && h > base - y + line + 2 && widthOf(ctx, big ? "figure" : "size", size) <= right - left - inset) label(big ? "figure" : "size", size, left + inset, base + line, right - left - inset);
+    // Its lines. The wide ones between top folders are the base colour showing.
+    const thin = block.seam.map((width) => width === 1);
+    const right = thin[0] ? snap(block.x + block.w) : x + w;
+    const bottom = thin[1] ? snap(block.y + block.h) : y + h;
+    ctx.fillStyle = paint.seam(fill);
+    if (thin[0]) ctx.fillRect(x + w, y, right - x - w, bottom - y);
+    if (thin[1]) ctx.fillRect(x, y + h, right - x, bottom - y - h);
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+
+    const lines = labelFor(ctx, block, face, text, avoid, least, holders.get(`${block.x},${block.y}`));
+    if (!lines) continue;
+    const label = { ink: inkOn(fill), lines };
+    words.set(block, label);
+    writeLabel(ctx, label);
   }
+  return words;
+}
+
+/** Always at full strength: inkOn() leaves no room to fade. Weight and size set the order. */
+export function writeLabel(ctx, { ink, lines }) {
+  ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
+  ctx.fillStyle = ink;
+  for (const line of lines) {
+    ctx.font = FACES[line.face];
+    ctx.fillText(line.text, line.x, line.y);
+  }
+}
+
+// Smallest folder, in square pixels, that always carries its name. On a small map, a fiftieth of it.
+const REGION = 24000;
+const regionOf = ({ width, height }) => Math.min(REGION, (width * height) / 50);
+const PAD = { small: 8, medium: 10, region: 10 };
+const RISE = { small: 9, medium: 11, region: 13 };
+
+/**
+ * Few words. A large top folder is named once, on its first tile. Below that,
+ * tiles are named by size: the larger ones shortened if need be, small ones only
+ * where the whole name fits, strips never.
+ */
+function labelFor(ctx, block, face, text, avoid, least, holder) {
+  const { top } = block;
+  const first = block.x === top.x && block.y === top.y && top.w * top.h >= least;
+  let own = first && block === top ? [] : nameFor(ctx, block, face, text, first);
+  // A folder deeper down lends its name to a first tile that has none to show.
+  if (!own.length && !first && holder) own = nameFor(ctx, { ...block, type: "frame", node: holder.node, chain: holder.chain }, face, text, true);
+  const region = first ? regionFor(ctx, face, text(top), block === top) : [];
+  const lines = place([...region, ...own], face, ctx, avoid);
+  // Short of room, the folder's name matters more than the tile's.
+  return lines || (region.length && own.length ? place(region, face, ctx, avoid) : null);
+}
+
+function regionFor(ctx, { w, h }, { name, size }, whole) {
+  if (w < 56 || h < 32) return [];
+  const face = ["region", "medium"].find((style) => fit(ctx, style, name, w - PAD.region * 2)) || "small";
+  const shown = fit(ctx, face, name, face === "small" ? w - PAD.small - 5 : w - PAD.region * 2, 10);
+  if (!shown) return [];
+  return [{ face, text: shown }, ...(whole && h > 72 && widthOf(ctx, "figure", size) <= w - 20 ? [{ face: "figure", text: size }] : [])];
+}
+
+function nameFor(ctx, block, { w, h }, text, below) {
+  const quiet = block.type === "rest" || block.type === "own";
+  const area = w * h;
+  if (w < 48 || h < 40 || area < (quiet ? 15000 : 3600)) return [];
+  const { name, size } = text(block);
+  // "4f" says nothing at a glance; the hover card has it. "uv" does.
+  if (!name || (block.depth > 1 && /^(.|[0-9a-f]{2})$/i.test(name))) return [];
+  let face = quiet || below || area < 15000 || w < 120 ? "small" : "medium";
+  let shown = fit(ctx, face, name, w - PAD[face] * 2);
+  if (!shown) {
+    face = "small";
+    shown = fit(ctx, face, name, w - PAD.small - 5, area >= 9000 ? 14 : 0);
+  }
+  if (!shown) return [];
+  const figure = !quiet && !below && area >= 15000 && w >= 120 && h > 72 && widthOf(ctx, "figure", size) <= w - 20;
+  return [{ face, text: shown }, ...(figure ? [{ face: "figure", text: size }] : [])];
+}
+
+/** Stack the lines at the top left, moved down past anything in `avoid`. Null when they do not fit. */
+function place(rows, { x, y, w, h }, ctx, avoid) {
+  if (!rows.length) return null;
+  const pad = PAD[rows[0].face];
+  let start = y + pad - 1;
+  for (let pass = 0; pass <= avoid.length; pass += 1) {
+    let base = start;
+    const lines = rows.map(({ face, text }, i) => {
+      base += i ? (face === "figure" ? 19 : 20) : RISE[face];
+      return { face, text, x: x + pad, y: base };
+    });
+    const width = Math.max(...lines.map((line) => widthOf(ctx, line.face, line.text)));
+    const block = avoid.find((a) => x + pad < a.x + a.w && x + pad + width > a.x && start < a.y + a.h && base + 4 > a.y);
+    if (!block) return base + 6 < y + h ? lines : null;
+    start = block.y + block.h + 8;
+  }
+  return null;
 }

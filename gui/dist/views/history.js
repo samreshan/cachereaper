@@ -122,7 +122,7 @@ export default {
     const { ui, format } = this.ctx;
     const { h } = ui;
     if (!entries.length) {
-      ui.fill(this.body, ui.emptyState({ icon: "history", title: "Nothing here yet", message: "Each time you clean, a receipt is kept here with every item and its size." }));
+      ui.fill(this.body, ui.emptyState({ pet: true, title: "Nothing buried yet", message: "No cleaning is on record. Each time you clean, a receipt is kept here with every item and its size." }));
       return;
     }
     const receipts = entries.filter((entry) => entry.action === "cache-purge").length;
@@ -343,8 +343,8 @@ export default {
     }
     if (!series.size) {
       ui.fill(this.body, ui.emptyState({
-        icon: "trend", title: "No scans to compare yet", message: "Each scan saves its totals here, so you can see how storage grows.",
-        action: ui.button({ label: "Scan", variant: "primary", disabled: store.state.scanning, onClick: () => scan.start() }),
+        pet: true, title: "No scans to compare yet", message: "Each scan saves its totals here, so you can see how storage grows.",
+        action: ui.button({ label: "Scan", variant: "brand", disabled: store.state.scanning, onClick: () => scan.start() }),
       }));
       return;
     }

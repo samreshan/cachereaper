@@ -3,7 +3,8 @@
 //! Every target is re-validated immediately before removal, so a selection that
 //! went stale between the scan and the click is skipped rather than deleted.
 //! Each attempt is appended to a uniquely named durable receipt under
-//! `~/.cachereaper`, using the same v1.6 schema as the CLI.
+//! `~/.cachereaper`, using the same schema as the CLI plus a line before each
+//! removal starts.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use crate::guard::{
     home, matching_reference_root, validate_for_delete_in, validate_location_in, Target,
 };
 use crate::history::{
-    free_space, now_millis, signed_free_space_change, ReceiptHeader, ReceiptItem, ReceiptSummary,
-    RECEIPT_SCHEMA,
+    free_space, now_millis, signed_free_space_change, ReceiptHeader, ReceiptItem, ReceiptStarted,
+    ReceiptSummary, RECEIPT_SCHEMA,
 };
 use crate::proven::Locations;
 
@@ -92,6 +93,18 @@ pub fn purge(
     reference_roots: &[PathBuf],
     dry_run: bool,
 ) -> PurgeResult {
+    purge_reporting(targets, allowed, reference_roots, dry_run, || {})
+}
+
+/// `purge`, calling `finished` whenever one target is done, removed or not, and
+/// another follows. That is how a caller tells a long cleaning from a stalled one.
+pub fn purge_reporting(
+    targets: &[Target],
+    allowed: &[PathBuf],
+    reference_roots: &[PathBuf],
+    dry_run: bool,
+    finished: impl Fn(),
+) -> PurgeResult {
     purge_in(
         targets,
         allowed,
@@ -99,6 +112,7 @@ pub fn purge(
         dry_run,
         &home().join(".cachereaper"),
         &Locations::system(),
+        &finished,
     )
 }
 
@@ -109,6 +123,7 @@ pub(crate) fn purge_in(
     dry_run: bool,
     audit_dir: &Path,
     at: &Locations,
+    finished: &dyn Fn(),
 ) -> PurgeResult {
     let mut result = PurgeResult::default();
     let mut receipt_skipped = 0usize;
@@ -163,7 +178,10 @@ pub(crate) fn purge_in(
         }
     };
 
-    for target in targets {
+    for (index, target) in targets.iter().enumerate() {
+        if index > 0 {
+            finished();
+        }
         let why = refusal(target, reference_roots, || {
             validate_for_delete_in(target, allowed, at)
         });
@@ -188,6 +206,21 @@ pub(crate) fn purge_in(
             result.freed += target.size;
             result.removed += 1;
             continue;
+        }
+
+        // Written before anything is touched, so that if the process ends during
+        // the removal the receipt still names what was being removed. A quit or a
+        // crash cannot lose a finished write. A power cut can: only the header
+        // and the end of the receipt are synced, because syncing every line would
+        // slow a cleaning of thousands of small folders badly.
+        if let Some(file) = log.as_mut() {
+            if let Err(error) = write_line(file, &ReceiptStarted::new(target)) {
+                result.audit_error = Some(error.to_string());
+                result.skipped.push(format!(
+                    "audit append failed before deletion; stopped: {error}"
+                ));
+                break;
+            }
         }
 
         // a Codex worktree goes through `git worktree remove`, which also drops
@@ -284,7 +317,15 @@ mod tests {
         audit_dir: &Path,
     ) -> PurgeResult {
         let at = Locations::system();
-        purge_in(targets, allowed, reference_roots, dry_run, audit_dir, &at)
+        purge_in(
+            targets,
+            allowed,
+            reference_roots,
+            dry_run,
+            audit_dir,
+            &at,
+            &|| {},
+        )
     }
 
     fn fixture() -> PathBuf {
@@ -517,5 +558,93 @@ mod tests {
             assert_eq!(dry.removed == 1, expected, "{t:?}: {:?}", dry.skipped);
         }
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn receipt_lines(audit: &Path) -> Vec<serde_json::Value> {
+        let receipt = std::fs::read_dir(audit).unwrap().next().unwrap().unwrap();
+        std::fs::read_to_string(receipt.path())
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn each_removal_is_recorded_before_it_starts() {
+        let root = fixture();
+        let audit = root.join(".audit");
+        let targets = [
+            target(root.join("proj/src"), "node_modules"), // refused, never started
+            target(root.join("proj/node_modules"), "node_modules"),
+        ];
+        let finished = std::cell::Cell::new(0);
+        let result = purge_in(
+            &targets,
+            std::slice::from_ref(&root),
+            &[],
+            false,
+            &audit,
+            &Locations::system(),
+            &|| finished.set(finished.get() + 1),
+        );
+        assert_eq!(result.removed, 1);
+        assert_eq!(finished.get(), 1, "one item ended before the last one");
+
+        let lines = receipt_lines(&audit);
+        let kinds: Vec<_> = lines
+            .iter()
+            .map(|line| line["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["header", "item", "started", "item", "summary"]);
+        assert_eq!(lines[2]["target"], lines[3]["path"]);
+
+        let receipts = crate::history::read_history_from(&audit).unwrap();
+        assert!(receipts[0].complete);
+        assert!(receipts[0].parse_warning.is_none());
+        assert_eq!(receipts[0].items.len(), 2, "a finished item is listed once");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The real case: another process ends while it is deleting. It runs
+    /// this same test binary with only `victim_that_ends`, stopped from inside
+    /// `finished`, then its receipt is read here.
+    #[test]
+    fn an_ended_cleaning_keeps_what_it_had_finished() {
+        let root = fixture();
+        std::fs::create_dir_all(root.join("other/node_modules")).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "purge::tests::victim_that_ends", "--ignored"])
+            .env("CACHEREAPER_TEST_VICTIM", &root)
+            .status()
+            .unwrap();
+        assert!(!status.success());
+
+        let receipts = crate::history::read_history_from(&root.join(".audit")).unwrap();
+        assert!(!receipts[0].complete);
+        assert_eq!(receipts[0].items.len(), 1);
+        assert_eq!(receipts[0].items[0].status, "removed");
+        assert!(root.join("other/node_modules").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    #[ignore = "run by an_ended_cleaning_keeps_what_it_had_finished"]
+    fn victim_that_ends() {
+        let Some(root) = std::env::var_os("CACHEREAPER_TEST_VICTIM").map(PathBuf::from) else {
+            return;
+        };
+        let targets = [
+            target(root.join("proj/node_modules"), "node_modules"),
+            target(root.join("other/node_modules"), "node_modules"),
+        ];
+        purge_in(
+            &targets,
+            std::slice::from_ref(&root),
+            &[],
+            false,
+            &root.join(".audit"),
+            &Locations::system(),
+            &|| std::process::exit(9), // no unwinding, no destructors
+        );
     }
 }

@@ -1,0 +1,46 @@
+/* The reaper and the pixels he lifts. Goes with core/reaper.js, which does all
+   the motion of the pet itself. Shared with the landing site, so nothing here
+   depends on tokens.css. */
+.reaper {
+  display: inline-block;
+  position: relative;
+  flex: none;
+  width: var(--reaper-size, 48px);
+  height: calc(var(--reaper-size, 48px) * 33 / 32);
+  line-height: 0;
+  vertical-align: bottom;
+  /* he may lean, hop or drop a pixel a few cells outside his box */
+  overflow: visible;
+}
+
+.reaper > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.reaper-pixels {
+  position: fixed;
+  z-index: 2147483000;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.reaper-pixels > i {
+  position: absolute;
+  display: block;
+  animation: reaper-lift 500ms steps(8, end) both;
+}
+
+@keyframes reaper-lift {
+  0% { transform: translateY(0); opacity: 1; }
+  99% { opacity: 1; }
+  100% { transform: translateY(var(--reaper-far, -32px)); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reaper-pixels { display: none; }
+}

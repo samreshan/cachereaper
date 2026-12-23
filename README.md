@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/samreshan/cachereaper/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/samreshan/cachereaper?style=flat-square&color=ea1d1f&label=latest" /></a>
-  <img alt="macOS universal" src="https://img.shields.io/badge/macOS-universal-5a5a5a?style=flat-square" />
+  <img alt="macOS 11 or later, universal" src="https://img.shields.io/badge/macOS-11%2B%20universal-5a5a5a?style=flat-square" />
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-5a5a5a?style=flat-square" />
   <img alt="Python 3.9+" src="https://img.shields.io/badge/CLI-Python%203.9%2B-5a5a5a?style=flat-square" />
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5a5a5a?style=flat-square" /></a>
@@ -58,6 +58,9 @@ HIGH RISK     stateful or expensive - review each one   [1.8G]
 open it and drag cachereaper to Applications. From 3.0 it is signed with an Apple
 Developer ID and notarized, so it opens like any other app.
 
+> **3.0 needs macOS 11 Big Sur or later.** On macOS 10.13 to 10.15, stay on 2.1.0
+> and [turn off its update check](#macos-1013-to-1015).
+
 Or from the terminal, which checks the signature before installing:
 
 ```bash
@@ -95,6 +98,26 @@ it and download it again.
 The Windows installer is not code signed yet, so SmartScreen has no publisher to
 name and warns about it. Choose **More info**, then **Run anyway**.
 </details>
+
+### macOS 10.13 to 10.15
+
+The desktop app from 3.0 on does not support these versions. Stay on 2.1.0:
+
+1. In the app, run a scan. The side panel appears with the results. At the bottom
+   of it, under the version number, untick **check on launch**.
+2. If 3.0 is offered, press **Later**, not **Install and restart**. 2.1.0 cannot tell that
+   your macOS is too old, so it offers 3.0 anyway, both on launch and from
+   **Check for updates**.
+
+If 3.0 is already installed and does not open, this puts 2.1.0 back:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/samreshan/cachereaper/main/install.sh -o install.sh
+bash install.sh v2.1.0
+```
+
+Your settings and cleanup history are kept. The CLI does not depend on the macOS
+version, only on Python 3.9 or later.
 
 ## Use the CLI
 
@@ -343,6 +366,13 @@ Every update is signed with a key whose public half is compiled into the app, an
 a download that does not match it is refused. That check is separate from Apple's
 signature and applies on Windows too.
 
+The app never restarts for an update while files are being cleaned or moved. It
+waits, and if that takes too long it leaves the update for later. A running scan
+is stopped.
+
+Version 3.0 needs macOS 11 or later, and 2.x offers it to older Macs too. See
+[macOS 10.13 to 10.15](#macos-1013-to-1015).
+
 Copies of 1.4.0 and earlier have no updater in them and have to be replaced once,
 by hand, before they can start doing this themselves.
 
@@ -406,8 +436,14 @@ claimed on its name alone:
 6. **Every real cleanup gets a durable receipt before deletion starts** in
    `~/.cachereaper/receipt-<milliseconds>-<pid>-<counter>.jsonl`. It records each
    removed or skipped target, the scanner estimate, and a separate signed,
-   best-effort system-wide free-space delta. Dry runs create no receipt.
+   best-effort system-wide free-space delta. Dry runs create no receipt. The
+   desktop app also writes a line just before each removal starts, so one that
+   was cut short still shows in History.
 7. **High risk requires typing a phrase**, not just `y`.
+8. **One thing at a time, and no quitting halfway** (desktop app). Scans, cleaning
+   and moves never overlap. If you quit while files are being cleaned or moved, the
+   app finishes first and then quits by itself. If nothing finishes for five
+   minutes it quits anyway, and History marks what was cut short.
 
 Where a vendor command is safer than `rm -rf` — Docker, Colima, rustup, simctl,
 Time Machine snapshots — `cachereaper tools` prints the command instead. The same

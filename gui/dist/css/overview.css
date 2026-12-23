@@ -2,7 +2,7 @@
 
 /* ---- before the first result --------------------------------------------- */
 .overview-welcome, .overview-scanning { display: flex; flex-direction: column; align-items: center; text-align: center; }
-.overview-mark { display: block; margin-bottom: var(--s6); image-rendering: pixelated; }
+.overview-mark { margin-bottom: var(--s5); }
 .overview-welcome h1 { font: 700 34px / 1.12 var(--font-display); letter-spacing: -0.024em; }
 .overview-welcome > p { margin-top: 10px; font-size: var(--text-lg); color: var(--ink-2); }
 .overview-actions { display: flex; margin-top: var(--s8); }
@@ -10,8 +10,9 @@
 .overview-assurance { display: flex; align-items: center; margin-top: var(--s6); font-size: var(--text-sm); color: var(--ink-2); }
 .overview-assurance .icon { margin-right: 6px; }
 
-.overview-scanning h1 { font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.01em; }
-.overview-count { margin-top: var(--s5); font: 700 72px / 1 var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: -0.04em; transition: opacity var(--normal) linear; }
+.overview-scanning h1 { font: 700 var(--title-md) / 1.2 var(--font-display); letter-spacing: -0.018em; }
+.overview-scanning > p { margin-top: 4px; color: var(--ink-2); }
+.overview-count { margin-top: var(--s6); font: 700 72px / 1 var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: -0.04em; transition: opacity var(--normal) linear; }
 .overview-count.is-waiting { opacity: 0.28; }
 .overview-count-unit { margin-top: 6px; font-size: var(--text-lg); color: var(--ink-2); }
 .overview-scanning .progress { width: 320px; margin-top: var(--s8); }

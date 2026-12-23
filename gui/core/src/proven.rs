@@ -818,7 +818,7 @@ mod tests {
 
         fn delete_within(&self, targets: &[Target], allowed: &[PathBuf]) -> PurgeResult {
             let audit = self.tmp.join(".cachereaper");
-            purge_in(targets, allowed, &[], false, &audit, &self.at)
+            purge_in(targets, allowed, &[], false, &audit, &self.at, &|| {})
         }
     }
 

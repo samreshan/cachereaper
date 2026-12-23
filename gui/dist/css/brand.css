@@ -1,0 +1,28 @@
+/* The logo lockup. The art is 900 by 211 and its reaper covers x 326 to 521,
+   feet on row 210. Everything follows from --logo-pet, his width. */
+.logo {
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(var(--logo-pet) * 900 / 195);
+  height: calc(var(--logo-pet) * 211 / 195);
+  line-height: 0;
+  /* a drag on the logo moves the window */
+  pointer-events: none;
+}
+.logo-art {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  -webkit-user-drag: none;
+  /* The two words without the reaper between them. The step at the bottom left
+     keeps the tail of the "e", which runs under his cloak. */
+  -webkit-clip-path: polygon(0 0, 36% 0, 36% 88%, 37.6% 88%, 37.6% 100%, 58.2% 100%, 58.2% 0, 100% 0, 100% 100%, 0 100%);
+  clip-path: polygon(0 0, 36% 0, 36% 88%, 37.6% 88%, 37.6% 100%, 58.2% 100%, 58.2% 0, 100% 0, 100% 100%, 0 100%);
+}
+.logo-dark { display: none; }
+:root[data-theme="dark"] .logo-light { display: none; }
+:root[data-theme="dark"] .logo-dark { display: block; }
+.logo > .reaper { position: absolute; bottom: calc(var(--logo-pet) / 195); left: calc(var(--logo-pet) * 326 / 195); }

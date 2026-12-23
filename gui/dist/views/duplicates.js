@@ -87,16 +87,16 @@ export default {
       state(this.progress);
       return;
     }
-    const start = (label) => ui.button({ label, variant: "primary", size: "lg", onClick: () => scan.start({ mode: "all" }) });
+    const start = (label, variant = "primary") => ui.button({ label, variant, size: "lg", onClick: () => scan.start({ mode: "all" }) });
     if (s.scanError && !s.payload) {
       state(ui.errorState({ title: "The scan did not finish", message: s.scanError, action: start("Try again") }));
       return;
     }
     if (!ready) {
       state(ui.emptyState({
-        icon: "duplicates", title: "Find duplicate files",
+        pet: true, title: "Find duplicate files",
         message: "CacheReaper reads the contents of files that could match. This happens on your computer and nothing is uploaded.",
-        action: start("Find duplicates"),
+        action: start("Find duplicates", "brand"),
       }));
       return;
     }
@@ -160,7 +160,7 @@ export default {
       })];
     }
     if (!groups.length) {
-      return [...warnings, ui.emptyState({ icon: "check-circle", title: "No duplicates", message: "No two files of 1 MB or more have the same contents." })];
+      return [...warnings, ui.emptyState({ pet: true, title: "No duplicates", message: "No two files of 1 MB or more have the same contents." })];
     }
     const spent = this.spent === scan_id;
     const status = wholeDisk(s) && !s.scanning
@@ -341,7 +341,7 @@ export default {
     if (!media.complete && !groups.length) {
       return ui.emptyState({ icon: "warning", title: "The comparison did not finish", message: warnings.join(" ") || "Scan again to look for similar photos, videos and audio." });
     }
-    if (!groups.length) return [ui.emptyState({ icon: "image", title: "No similar media", message: "No photos, videos or recordings look or sound alike." }), foot && ui.h("p", { class: "duplicates-foot" }, foot)];
+    if (!groups.length) return [ui.emptyState({ pet: true, title: "No similar media", message: "No photos, videos or recordings look or sound alike." }), foot && ui.h("p", { class: "duplicates-foot" }, foot)];
 
     return [
       !media.complete && ui.h("div", { class: "duplicates-status" }, ui.notice({ tone: "warning", text: "This comparison is incomplete. There may be more matches." })),

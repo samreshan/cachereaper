@@ -1,5 +1,6 @@
 // Component kit. Everything here builds DOM with textContent, never innerHTML:
 // file names are hostile input.
+import { releasePets, restingPet } from "./brand.js";
 import { icon } from "./icons.js";
 import { tildify } from "./format.js";
 import { tierInfo } from "./groups.js";
@@ -50,8 +51,9 @@ function append(el, children) {
   }
 }
 
-/** Replace everything inside `el`. */
+/** Replace everything inside `el`. Pets in it are stopped. */
 export function fill(el, ...children) {
+  releasePets(el);
   el.textContent = "";
   append(el, children);
   return el;
@@ -62,8 +64,10 @@ export function fill(el, ...children) {
 // ---------------------------------------------------------------------------
 
 /**
- * @param {{label?: string, icon?: string, trailingIcon?: string, variant?: "secondary"|"primary"|"plain"|"danger",
+ * @param {{label?: string, icon?: string, trailingIcon?: string, variant?: "secondary"|"primary"|"brand"|"plain"|"danger",
  *   size?: "sm"|"md"|"lg", onClick?: Function, disabled?: boolean, tip?: string, ariaLabel?: string, class?: string}} o
+ * "brand" is red: the one main button of a section. Never in a sheet that
+ * deletes, where red has to mean danger.
  * Methods on the element: setLabel(text), setBusy(bool, label?)
  */
 export function button({
@@ -330,11 +334,15 @@ export function tableHeader({ columns, sort, direction = "desc", onSort }) {
   return el;
 }
 
-/** Centered message for a view with nothing to show. action: node or nodes. */
-export function emptyState({ icon: name = "scan", title, message, action, compact = false } = {}) {
+/**
+ * Centered message for a view with nothing to show. action: node or nodes.
+ * pet: the reaper sleeps here instead of the icon, and the action wakes him.
+ */
+export function emptyState({ icon: name = "scan", title, message, action, compact = false, pet = false } = {}) {
+  const actions = action && h("div", { class: "state-actions" }, action);
   return h("div", { class: ["state", compact && "state-compact"] },
-    h("div", { class: "state-icon" }, icon(name, compact ? 22 : 30)),
-    h("h2", null, title), message && h("p", null, message), action && h("div", { class: "state-actions" }, action));
+    pet ? h("div", { class: "state-pet" }, restingPet({ wake: actions || null }).el) : h("div", { class: "state-icon" }, icon(name, compact ? 22 : 30)),
+    h("h2", null, title), message && h("p", null, message), actions);
 }
 
 export function errorState({ title = "Something went wrong", message, action, compact = false } = {}) {
@@ -479,7 +487,7 @@ function open(el, { modal = false, dismiss, restoreFocus = true, trap = modal })
       // What opened it can be gone or hidden by now. The section is the next best place.
       if (document.activeElement !== before || before === document.body) document.querySelector(".view:not([hidden])")?.focus({ preventScroll: true });
     }
-    setTimeout(() => el.remove(), reduced() ? 120 : 240);
+    setTimeout(() => { releasePets(el); el.remove(); }, reduced() ? 120 : 240);
   };
 }
 

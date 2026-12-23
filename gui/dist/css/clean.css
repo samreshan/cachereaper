@@ -40,6 +40,9 @@
 
 .clean-working { padding: 20px 0 12px; }
 .clean-working p { margin-top: 16px; color: var(--ink-2); }
+/* on the receipt, beside the title */
+.clean-sheet .sheet-header { position: relative; }
+.clean-pet { position: absolute; top: 26px; right: 36px; }
 .clean-facts { margin: 0; }
 .clean-fact { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 6px 16px; }
 .clean-fact dt small { margin-left: 8px; font-size: var(--text-sm); color: var(--ink-2); }
