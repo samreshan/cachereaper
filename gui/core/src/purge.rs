@@ -156,14 +156,15 @@ pub(crate) fn purge_in(
                 root: root.to_string_lossy().into_owned(),
                 estimated_bytes: targets.iter().map(|target| target.size).sum(),
                 free_before,
+                started: None,
             };
             write_line(&mut file, &header)?;
             file.sync_all()?;
-            Ok((id, file))
+            Ok((header, file))
         }) {
-            Ok((id, file)) => {
-                result.receipt_id = Some(id);
-                Some(file)
+            Ok((header, file)) => {
+                result.receipt_id = Some(header.receipt_id.clone());
+                Some((header, file))
             }
             Err(err) => {
                 // The audit trail is part of the deletion contract. Quietly
@@ -192,7 +193,7 @@ pub(crate) fn purge_in(
                     .skipped
                     .push(format!("{}: {}", target.path.display(), why));
             }
-            if let Some(file) = log.as_mut() {
+            if let Some((_, file)) = log.as_mut() {
                 let item = receipt_item(target, "skipped", &why);
                 if let Err(error) = write_line(file, &item) {
                     result.audit_error = Some(error.to_string());
@@ -213,8 +214,9 @@ pub(crate) fn purge_in(
         // crash cannot lose a finished write. A power cut can: only the header
         // and the end of the receipt are synced, because syncing every line would
         // slow a cleaning of thousands of small folders badly.
-        if let Some(file) = log.as_mut() {
-            if let Err(error) = write_line(file, &ReceiptStarted::new(target)) {
+        if let Some((header, file)) = log.as_mut() {
+            header.started = Some(ReceiptStarted::new(target));
+            if let Err(error) = write_line(file, header) {
                 result.audit_error = Some(error.to_string());
                 result.skipped.push(format!(
                     "audit append failed before deletion; stopped: {error}"
@@ -239,7 +241,7 @@ pub(crate) fn purge_in(
                 result
                     .skipped
                     .push(format!("{}: {err}", target.path.display()));
-                if let Some(file) = log.as_mut() {
+                if let Some((_, file)) = log.as_mut() {
                     let item = receipt_item(target, "skipped", &err);
                     if let Err(error) = write_line(file, &item) {
                         result.audit_error = Some(error.to_string());
@@ -255,7 +257,7 @@ pub(crate) fn purge_in(
             }
         }
 
-        if let Some(file) = log.as_mut() {
+        if let Some((_, file)) = log.as_mut() {
             if let Err(error) = write_line(file, &receipt_item(target, "removed", "")) {
                 result.audit_error = Some(error.to_string());
                 result.skipped.push(format!(
@@ -266,7 +268,7 @@ pub(crate) fn purge_in(
         }
     }
 
-    if let Some(file) = log.as_mut() {
+    if let Some((_, file)) = log.as_mut() {
         let free_after = free_space(&root);
         let summary = ReceiptSummary {
             schema: RECEIPT_SCHEMA,
@@ -329,9 +331,12 @@ mod tests {
     }
 
     fn fixture() -> PathBuf {
+        // The clock alone gives two tests that start together the same folder.
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "cachereaper-purge-{}-{}",
+            "cachereaper-purge-{}-{}-{}",
             std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -595,8 +600,12 @@ mod tests {
             .iter()
             .map(|line| line["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, ["header", "item", "started", "item", "summary"]);
-        assert_eq!(lines[2]["target"], lines[3]["path"]);
+        // Only kinds that versions before 3.0 know, and nothing else changed in them.
+        assert_eq!(kinds, ["header", "item", "header", "item", "summary"]);
+        assert_eq!(lines[2]["started"]["target"], lines[3]["path"]);
+        let mut repeated = lines[2].clone();
+        repeated.as_object_mut().unwrap().remove("started");
+        assert_eq!(repeated, lines[0]);
 
         let receipts = crate::history::read_history_from(&audit).unwrap();
         assert!(receipts[0].complete);

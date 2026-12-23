@@ -16,6 +16,9 @@ pub struct ReceiptHeader {
     pub root: String,
     pub estimated_bytes: u64,
     pub free_before: Option<u64>,
+    /// Only on a repeated header; see [`ReceiptStarted`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<ReceiptStarted>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,8 +39,9 @@ pub struct ReceiptItem {
 /// it ended. One with no item after it is a removal that was cut short. The CLI
 /// and versions before 3.0 do not write these, and their receipts read as before.
 ///
-/// The path is called `target`, not `path`: versions before 3.0 take any line of
-/// an unknown kind that has a `path` for something that was removed.
+/// It is written inside the header line, repeated. Versions before 3.0 count a
+/// line of a kind they do not know as damage, and would warn about every item of
+/// a perfect receipt. A header they already know is read again to no effect.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiptStarted {
     pub schema: u32,
@@ -332,12 +336,13 @@ fn parse_receipt(path: &Path, file_name: &str) -> std::io::Result<Option<Receipt
             continue;
         };
         match value.get("kind").and_then(|kind| kind.as_str()) {
-            Some("header") => match serde_json::from_value(value) {
-                Ok(value) => header = Some(value),
-                Err(_) => malformed += 1,
-            },
-            Some("started") => match serde_json::from_value(value) {
-                Ok(value) => items.extend(started.replace(value).map(ReceiptStarted::cut_short)),
+            Some("header") => match serde_json::from_value::<ReceiptHeader>(value) {
+                Ok(mut value) => {
+                    if let Some(next) = value.started.take() {
+                        items.extend(started.replace(next).map(ReceiptStarted::cut_short));
+                    }
+                    header = Some(value);
+                }
                 Err(_) => malformed += 1,
             },
             Some("item") => match serde_json::from_value::<ReceiptItem>(value) {
@@ -538,7 +543,9 @@ mod tests {
     }
 
     fn started(path: &str) -> serde_json::Value {
-        serde_json::json!({"schema":1,"kind":"started","at":3,"target":path,"rule":"r","tier":"low","label":"Cache","regen":"npm install","estimated_bytes":4})
+        let mut line = header();
+        line["started"] = serde_json::json!({"schema":1,"kind":"started","at":3,"target":path,"rule":"r","tier":"low","label":"Cache","regen":"npm install","estimated_bytes":4});
+        line
     }
 
     fn removed(path: &str) -> serde_json::Value {

@@ -754,13 +754,16 @@ mod tests {
 
     impl Case {
         fn new(tag: &str) -> Self {
+            // The clock alone gives two tests that start together the same folder.
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let nanos = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
             let tmp = std::env::temp_dir().join(format!(
-                "cachereaper-proven-{tag}-{}-{nanos}",
-                std::process::id()
+                "cachereaper-proven-{tag}-{}-{nanos}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
             let home = tmp.join("home");
             std::fs::create_dir_all(&home).unwrap();

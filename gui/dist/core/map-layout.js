@@ -235,6 +235,22 @@ export function blockFor(layout, nodes, id) {
   return null;
 }
 
+/**
+ * Where a card about `box` goes on a page: to its right, its left, under it or
+ * over it. A box that nearly fills the page gets it inside, at the end away from
+ * the name, which is at the top left.
+ */
+export function cardBeside(box, card, page, gap = 10, edge = 8) {
+  const within = (value, size, room) => Math.max(edge, Math.min(value, room - size - edge));
+  const y = within(box.y, card.h, page.h);
+  if (box.x + box.w + gap + card.w <= page.w - edge) return { x: box.x + box.w + gap, y };
+  if (box.x - gap - card.w >= edge) return { x: box.x - gap - card.w, y };
+  const x = within(box.x, card.w, page.w);
+  if (box.y + box.h + gap + card.h <= page.h - edge) return { x, y: box.y + box.h + gap };
+  if (box.y - gap - card.h >= edge) return { x, y: box.y - gap - card.h };
+  return { x: within(box.x + box.w - card.w - gap, card.w, page.w), y: within(box.y + box.h - card.h - gap, card.h, page.h) };
+}
+
 /** The next block for an arrow key: the closest one that way, favouring a straight line. */
 export function neighbour(blocks, from, direction) {
   if (!from) return blocks.reduce((best, b) => (!best || b.value > best.value ? b : best), null);

@@ -148,6 +148,8 @@ function buildToolbar() {
   let again = null; // the Rescan button, which also says when files have changed
   function sync() {
     const { scanning, payload, progress } = store.state;
+    // The first scan fills the Overview with its own count and Stop button.
+    control.hidden = Boolean(scanning && !payload && store.state.view === "overview");
     const mode = scanning ? "busy" : payload ? "again" : "first";
     if (mode !== shown) {
       shown = mode;
@@ -207,7 +209,7 @@ export function createShell({ navigate, onReview }) {
 
   store.subscribe((change) => {
     if (change === "scan" || change === "config" || change === "stale") sidebar.sync();
-    if (change === "scan" || change === "progress" || change === "stale") toolbar.sync();
+    if (change === "scan" || change === "progress" || change === "stale" || change === "view") toolbar.sync();
     if (change === "scan" || change === "selection" || change === "view") syncSelection();
   });
 
@@ -227,6 +229,7 @@ export function createShell({ navigate, onReview }) {
     saveProfile,
     // used by app.js
     showView(id) {
+      root.setAttribute("data-section", id);
       sidebar.select(id);
       toolbar.setTitle(TITLES[id]);
       toolbar.set();

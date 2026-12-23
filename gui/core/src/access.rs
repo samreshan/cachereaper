@@ -256,9 +256,12 @@ mod tests {
     use super::*;
 
     fn fixture() -> PathBuf {
+        // The clock alone gives two tests that start together the same folder.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "cachereaper-access-{}-{}",
+            "cachereaper-access-{}-{}-{}",
             std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

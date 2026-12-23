@@ -34,6 +34,8 @@
 .btn-danger:hover, .btn-danger:active { background: var(--high); }
 :root[data-theme="dark"] .btn-danger { background: #d63a40; }
 :root[data-theme="dark"] .btn-danger:hover { background: #e0474d; }
+/* Red at part strength is pink, and a button that cannot be pressed is no danger yet. */
+:root .btn-danger:disabled { opacity: 1; background: var(--fill); color: var(--ink-3); }
 .btn-icon { width: 30px; padding: 0; }
 .btn-icon.btn-sm { width: 24px; }
 .btn-icon.btn-lg { width: 44px; }
@@ -72,6 +74,9 @@
 .check-input:checked + .check-box, .check-input:indeterminate + .check-box { background: var(--blue); box-shadow: none; }
 .check-input:checked:not(:indeterminate) + .check-box .icon:first-child { display: block; }
 .check-input:indeterminate + .check-box .icon:last-child { display: block; }
+/* Three rules: Safari 14 drops any rule that names :focus-visible, and keeps the first. */
+.check-input:focus + .check-box { outline: 3px solid var(--focus); outline-offset: 1px; }
+.check-input:focus:not(:focus-visible) + .check-box { outline: none; }
 .check-input:focus-visible + .check-box { outline: 3px solid var(--focus); outline-offset: 1px; }
 .check-input:disabled + .check-box { opacity: 0.38; }
 .check-text { margin-left: 8px; }

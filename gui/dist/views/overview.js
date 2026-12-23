@@ -121,7 +121,7 @@ export default {
     const facts = h("div", { class: "overview-facts tabular" });
     const phase = h("span", { class: "visually-hidden", role: "status" });
     const steps = parts.map((id) => h("li", { dataset: { phase: id } }, h("i", { "aria-hidden": "true" }), PART_LABELS[id]));
-    const cancel = ui.button({ label: "Cancel", onClick: () => scan.cancel() });
+    const cancel = ui.button({ label: "Stop", ariaLabel: "Stop scanning", onClick: () => scan.cancel() });
     this.startedAt = Date.now() - (s.progress?.elapsedMs || 0);
     this.live = { figure, unit, facts, phase, steps, parts, cancel };
     return h("div", { class: "view-center" }, h("div", { class: "overview-scanning" },

@@ -399,9 +399,12 @@ mod tests {
     use crate::{scan_with_options, ScanOptions};
 
     fn fixture() -> std::path::PathBuf {
+        // The clock alone gives two tests that start together the same folder.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "cachereaper-analysis-{}-{}",
+            "cachereaper-analysis-{}-{}-{}",
             std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

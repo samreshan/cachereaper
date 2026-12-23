@@ -3,7 +3,7 @@ import { Spring, project, reveal, viewport } from "../dist/core/map-camera.js";
 import { ageKey, contrast, inkOn, kinds, liftOf, mix, painter, palette } from "../dist/core/map-color.js";
 import { BONE, boneAt, drawReap, FLASH_MS, planReap, REAP_MS } from "../dist/core/map-reap.js";
 import { faceOf, paintMap, radiusOf } from "../dist/core/map-paint.js";
-import { blockAt, blockFor, blocksIn, cachesInside, cacheShares, canOpen, follow, indexFiles, layoutMap, neighbour } from "../dist/core/map-layout.js";
+import { blockAt, blockFor, blocksIn, cachesInside, cacheShares, cardBeside, canOpen, follow, indexFiles, layoutMap, neighbour } from "../dist/core/map-layout.js";
 
 let failures = 0;
 let checks = 0;
@@ -138,6 +138,19 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
   ok(neighbour(grid, null, "left").name === "d", "the first press picks the largest");
 }
 
+// --- the card -----------------------------------------------------------------------
+{
+  const page = { w: 984, h: 760 };
+  const card = { w: 292, h: 180 };
+  const covers = (at, b) => at.x < b.x + b.w && at.x + card.w > b.x && at.y < b.y + b.h && at.y + card.h > b.y;
+  for (const [name, box] of Object.entries({ left: { x: 0, y: 52, w: 400, h: 600 }, right: { x: 500, y: 300, w: 484, h: 400 }, low: { x: 20, y: 720, w: 60, h: 30 }, wide: { x: 0, y: 52, w: 984, h: 300 }, under: { x: 0, y: 400, w: 984, h: 340 } })) {
+    const at = cardBeside(box, card, page);
+    ok(!covers(at, box) && at.x >= 8 && at.y >= 8 && at.x + card.w <= page.w - 8 && at.y + card.h <= page.h - 8, `${name}: the card is beside its block and on the page`);
+  }
+  const whole = cardBeside({ x: 0, y: 52, w: 984, h: 700 }, card, page);
+  ok(whole.x > 600 && whole.y > 400, "in a block that fills the map it stays away from the name");
+}
+
 // --- zoom ------------------------------------------------------------------------------
 {
   const r = { x: 200, y: 100, w: 300, h: 200 };
@@ -231,7 +244,22 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
     ok(lean.fill(folder) === alone.fill(folder), "two kinds of cache never mix into a third colour");
     const some = painter({ mode: "safe", dark, nodes, kindOf, tierOf, shares: new Map([[1, { low: 0, medium: 0, high: 400 }]]) });
     ok(some.fill(folder) === colors.neutral && some.levels(folder).length === 1, "less than half stays grey, but the legend still finds it");
-    ok(contrast(lean.fill(folder), colors.neutral) < 1.1, "and the lean stays slight");
+    // The colour says how much, and never depends on whether the tile was large enough to split.
+    const full = (tier, share, type = "child") => {
+      const paint = painter({ mode: "safe", dark, nodes, kindOf, tierOf: () => null, shares: new Map([[1, { low: 0, medium: 0, high: 0, [tier]: share * 1000 }]]) });
+      const block = { ...folder, type, ids: [1] };
+      return { fill: paint.fill(block), key: paint.key(block), graded: paint.graded(block), lit: paint.matches(block, tier) };
+    };
+    const far = (a, b) => [1, 3, 5].reduce((sum, i) => sum + Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)), 0);
+    for (const tier of ["low", "medium", "high"]) {
+      const theme = `${dark ? "dark" : "light"} ${tier}`;
+      for (const type of ["child", "rest"]) ok(full(tier, 0.95, type).fill === colors[tier] && full(tier, 1, type).key === tier, `${theme}: a ${type} that is all cache has the full colour`);
+      const steps = [0.3, 0.5, 0.65, 0.8, 0.94].map((share) => far(full(tier, share).fill, colors.neutral));
+      ok(steps[0] === 0 && steps.every((value, i) => !i || value > steps[i - 1]) && steps[3] > 40, `${theme}: more cache, more colour (${steps})`);
+      ok(full(tier, 0.94).key === null && full(tier, 0.94).lit && full(tier, 0.94).graded && !full(tier, 0.3).graded, `${theme}: a mixed folder is not called one`);
+    }
+    // Pink is light, reddish and as blue as it is green. The Review lean is a clay instead.
+    if (!dark) for (const share of [0.5, 0.65, 0.8, 0.94]) { const [r, g, b] = [1, 3, 5].map((i) => parseInt(full("high", share).fill.slice(i, i + 2), 16)); ok(g > b && r < 214, `light: a folder with ${share} Review is not pink`); }
   }
   const paint = painter({ mode: "safe", dark: false, nodes, kindOf, tierOf, shares: cacheShares(nodes) });
   ok(paint.levels({ type: "child", node: named(nodes, "app"), value: 1000 }).map(([tier, share]) => `${tier}${share}`).join() === "low0.26,medium0.7", "mixed folders show how much is cleanable");
@@ -292,6 +320,24 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
     const moved = draw([bar]);
     ok(moved.words.every(([, , y]) => y - 12 >= bar.h), "no word sits under a floating bar");
     ok(moved.words.some(([word]) => word === "Movies"), "the name moves below it instead");
+  }
+  {
+    // A plain folder's name on a green tile would call the folder safe.
+    const spec = tree({ n: "/", c: [{ n: "Projects", c: [{ n: "target", o: 6000, r: "rust-target", t: "low" }, { n: "thesis", o: 4000 }] }, { n: "DerivedData", o: 5000, r: "xcode", t: "low" }] });
+    const say = (width, height, mode, name = (b) => spec[b.node].n) => {
+      const map = layoutMap({ nodes: spec, files: new Map(), root: 0, width, height });
+      const paint = painter({ mode, dark: false, nodes: spec, kindOf: kinds(spec), tierOf: (id) => spec[id].t, shares: cacheShares(spec) });
+      return [...paintMap(record(1), { layout: map, paint, text: (b) => ({ name: name(b), size: "1 GB", note: b.node === named(spec, "target") ? "Can't undo" : "" }) })].map(([b, { lines }]) => `${spec[b.node].n}: ${lines.map((line) => line.text).join(", ")}`);
+    };
+    const wide = say(900, 600, "safe");
+    ok(wide.includes("target: Projects › target, Can't undo") && wide.some((line) => /^DerivedData: DerivedData/.test(line)), `a coloured tile says whose it is and which part (${wide})`);
+    ok(say(100, 640, "safe").some((line) => /^target: Projects ›, target/.test(line)), `on a narrow tile the path wraps (${say(100, 640, "safe")})`);
+    const narrow = say(230, 640, "safe", (b) => (b.node === named(spec, "target") ? "a-very-long-name-of-a-build-folder-indeed" : spec[b.node].n));
+    ok(narrow.some((line) => /^target: a-very/.test(line)) && narrow.some((line) => /^thesis: Projects, thesis/.test(line)), `without room for both, the folder is named on its first grey tile (${narrow})`);
+    ok(say(900, 600, "kind").some((line) => /^target: Projects, target/.test(line)), "in the other modes colour says nothing about safety, so nothing changes");
+    for (const [name, shown] of [["00008120-000A1C38E1", false], ["38208A10-8A1F-4C02-9D11-0A1B2C3D4E5F", false], ["9f86d081884c7d659a2f", false], ["2023-2024", true], ["20230101-20231231", true], ["Northline", true], ["decade", true]]) {
+      ok(say(900, 600, "safe", (b) => (spec[b.node].n === "thesis" ? name : spec[b.node].n)).some((line) => line.includes(name)) === shown, `${name} ${shown ? "is a name" : "is left to the hover card"}`);
+    }
   }
   const silent = record(2);
   paintMap(silent, { layout, paint, text: () => ({ name: "", size: "" }) });

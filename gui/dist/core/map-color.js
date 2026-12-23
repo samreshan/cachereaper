@@ -14,19 +14,23 @@ const KINDS = [
 const AGES = [["age0", "This month", 31], ["age1", "6 months", 183], ["age2", "1 year", 366], ["age3", "2 years", 731], ["age4", "Older", Infinity]];
 
 const LIGHT = {
-  base: "#faf7f6", neutral: "#d6d0ce", quiet: 0.2, tones: [0, 0.07, -0.05, 0.13], lean: 0.15, wash: ["#007aff", 0.12],
-  low: "#79c893", medium: "#efb95c", high: "#ec8882",
-  apps: "#a5bddd", developer: "#8fcac2", photos: "#ecb2bf", video: "#b4b2dc", audio: "#f0bd98", documents: "#e6d08c", archives: "#cbb9a0", system: "#b9bfca", other: "#dad5d3",
+  base: "#faf7f6", neutral: "#d6d0ce", quiet: 0.2, tones: [0, 0.07, -0.05, 0.13], wash: ["#007aff", 0.12],
+  low: "#79c893", medium: "#efb95c", high: "#ec8882", lean: { high: "#b3503a" }, // a thin wash of the red itself is pink
+  apps: "#a5bddd", developer: "#8fcac2", photos: "#bfa3cc", video: "#b4b2dc", audio: "#f0bd98", documents: "#e6d08c", archives: "#cbb9a0", system: "#b9bfca", other: "#dad5d3",
   age0: "#d9d4d2", age1: "#b5d1d3", age2: "#8dbcc0", age3: "#55959b", age4: "#266a72",
 };
 const DARK = {
-  base: "#171213", neutral: "#474041", quiet: 0.2, tones: [0, -0.1, 0.05, -0.18], lean: 0.15, wash: ["#0060d0", 0.14],
-  low: "#2f7f4b", medium: "#94620f", high: "#a63c40",
-  apps: "#44638f", developer: "#2b706a", photos: "#8f4a60", video: "#585494", audio: "#91562f", documents: "#776526", archives: "#6a5845", system: "#4b5260", other: "#443d3e",
+  base: "#171213", neutral: "#474041", quiet: 0.2, tones: [0, -0.1, 0.05, -0.18], wash: ["#0060d0", 0.14],
+  low: "#2f7f4b", medium: "#94620f", high: "#a63c40", lean: {},
+  apps: "#44638f", developer: "#2b706a", photos: "#6f4a80", video: "#585494", audio: "#91562f", documents: "#776526", archives: "#6a5845", system: "#4b5260", other: "#443d3e",
   age0: "#3d3738", age1: "#2f4b50", age2: "#2f656c", age3: "#35767f", age4: "#6fc0c9",
 };
 
 const SEAM = 0.6;
+const WHOLE = 0.95; // from here a folder is that cache, whatever else is in it
+const HALF = 0.5; // below this a folder stays grey, or a dense map turns into pale bands
+/** How much of the tier's colour a folder takes when caches of that tier fill `share` of it. */
+const lean = (share) => (share < HALF ? 0 : 0.25 + ((share - HALF) / (WHOLE - HALF)) * 0.35);
 
 export const palette = (dark) => (dark ? DARK : LIGHT);
 
@@ -133,7 +137,10 @@ export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(),
   const colors = palette(dark);
   const key = (block) => {
     if (isGone(block.node)) return null;
-    if (mode === "safe") return tierOf(block.node);
+    if (mode === "safe") {
+      const most = tierOf(block.node) ? null : mostly(block);
+      return most ? (most[1] >= WHOLE ? most[0] : null) : tierOf(block.node);
+    }
     if (mode === "kind") return block.type === "file" ? kindOf.ofFile(block.file) : kindOf.ofNode(block.node);
     return block.type === "frame" ? null : ageKey(block.type === "file" ? block.file.m : nodes[block.node].m, now);
   };
@@ -150,10 +157,14 @@ export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(),
     const parts = Object.entries(sum).filter(([, bytes]) => bytes / block.value > 0.01).map(([tier, bytes]) => [tier, bytes / block.value]);
     return parts.length ? parts : null;
   };
+  /** The tier that takes the most of a plain folder: [tier, share], or null. */
+  const mostly = (block) => (levels(block) || []).reduce((best, part) => (!best || part[1] > best[1] ? part : best), null);
   return {
     colors,
     key,
     levels,
+    /** True when the tile's colour says how safe it is to delete. A folder's name on it would read as the answer. */
+    graded: (block) => mode === "safe" && Boolean(key(block) || lean(mostly(block)?.[1] || 0)),
     /** Whether a legend entry should light this block up. */
     matches: (block, name) => key(block) === name || Boolean(name && levels(block)?.some(([tier]) => tier === name)),
     fill(block) {
@@ -167,11 +178,10 @@ export function painter({ mode, dark, nodes, kindOf, tierOf, shares = new Map(),
         const toned = mix(solid, tone > 0 ? "#ffffff" : "#000000", Math.abs(tone));
         return quiet ? mix(toned, colors.base, colors.quiet) : toned;
       });
-      // A plain folder that is mostly one kind of cache leans a little towards
-      // it. One only: two together make a colour the legend does not have. With
-      // less inside it stays grey, or a dense map turns into pale bands.
-      const most = (levels(block) || []).reduce((best, part) => (!best || part[1] > best[1] ? part : best), null);
-      return most && most[1] >= 0.5 ? mix(plain, colors[most[0]], most[1] * colors.lean) : plain;
+      // A plain folder leans towards the cache that fills most of it, the more
+      // the fuller. One only: two together make a colour the legend does not have.
+      const most = name ? null : mostly(block);
+      return most ? mix(plain, colors.lean[most[0]] || colors[most[0]], lean(most[1])) : plain;
     },
     /** The line beside a tile: its own colour, most of the way to the base. */
     seam: (fill) => cached(`s${fill}`, () => mix(fill, colors.base, sharp ? 1 : SEAM)),

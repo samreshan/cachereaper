@@ -39,8 +39,10 @@
 .map-key i { width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; box-shadow: inset 0 0 0 0.5px var(--hairline-strong); }
 .map-key:hover { background: var(--fill); }
 .map-key:active, .map-key[aria-pressed="true"] { background: var(--fill-press); }
-/* Make room for the selection bar. */
-:root[data-selecting] .map-page:not(.is-perspective) .map-frame { bottom: 78px; }
+/* The selection bar floats over the map, above the legend. Making room for it
+   would lay the map out again and move every tile away from the pointer. */
+:root[data-section="map"]:not([data-immersive]) #selection-host { bottom: 52px; }
+:root[data-section="map"][data-selecting]:not([data-immersive]) #toasts { transform: translateY(-96px); }
 
 /* ---- breadcrumbs ----------------------------------------------------------- */
 .map-leading { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; margin-left: -12px; padding-right: 8px; }

@@ -80,7 +80,7 @@ export function faceOf(block, snap) {
 
 /**
  * @param {CanvasRenderingContext2D} ctx already scaled for the display
- * @param {{ layout: object, paint: object, text: (block) => {name: string, size: string}, avoid?: {x: number, y: number, w: number, h: number}[] }} options
+ * @param {{ layout: object, paint: object, text: (block) => {name: string, size: string, note?: string}, avoid?: {x: number, y: number, w: number, h: number}[] }} options
  *   avoid: places that labels must leave free (window buttons, a floating bar)
  * @returns {Map<object, object>} the words on each tile, for writeLabel()
  */
@@ -92,6 +92,7 @@ export function paintMap(ctx, { layout, paint, text, avoid = [] }) {
   ctx.fillRect(0, 0, layout.width, layout.height);
   const words = new Map();
   const least = regionOf(layout);
+  let owed = null; // a top folder whose name did not go on its first tile
   const holders = new Map(); // corner -> the innermost large folder that starts there
   for (const block of layout.blocks) {
     if (block.type === "frame") {
@@ -112,7 +113,8 @@ export function paintMap(ctx, { layout, paint, text, avoid = [] }) {
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, w, h);
 
-    const lines = labelFor(ctx, block, face, text, avoid, least, holders.get(`${block.x},${block.y}`));
+    const { lines, named } = labelFor(ctx, { block, face, text, paint, avoid, least, holder: holders.get(`${block.x},${block.y}`), owed: owed === block.top });
+    if (named !== undefined) owed = named ? null : block.top;
     if (!lines) continue;
     const label = { ink: inkOn(fill), lines };
     words.set(block, label);
@@ -142,18 +144,45 @@ const RISE = { small: 9, medium: 11, region: 13 };
  * Few words. A large top folder is named once, on its first tile. Below that,
  * tiles are named by size: the larger ones shortened if need be, small ones only
  * where the whole name fits, strips never.
+ *
+ * A plain folder's name alone never goes on a tile whose colour is a risk tier:
+ * "Projects" on green says that the projects are safe to delete. There it reads
+ * "Projects › target", or moves to the folder's first grey tile.
+ * @returns {{ lines: object[]|null, named?: boolean }} `named`: whether the top folder has its name now
  */
-function labelFor(ctx, block, face, text, avoid, least, holder) {
+function labelFor(ctx, { block, face, text, paint, avoid, least, holder, owed }) {
   const { top } = block;
-  const first = block.x === top.x && block.y === top.y && top.w * top.h >= least;
+  const graded = paint.graded(block);
+  const corner = block.x === top.x && block.y === top.y && top.w * top.h >= least;
+  if (corner && block !== top && graded && !paint.key(top)) {
+    const path = place(pathFor(ctx, face, text(top).name, text(block)), face, ctx, avoid);
+    return { lines: path || place(nameFor(ctx, block, face, text, false), face, ctx, avoid), named: Boolean(path) };
+  }
+  const first = corner || (owed && !graded);
   let own = first && block === top ? [] : nameFor(ctx, block, face, text, first);
   // A folder deeper down lends its name to a first tile that has none to show.
-  if (!own.length && !first && holder) own = nameFor(ctx, { ...block, type: "frame", node: holder.node, chain: holder.chain }, face, text, true);
+  if (!own.length && !first && holder && (!graded || paint.key(holder))) own = nameFor(ctx, { ...block, type: "frame", node: holder.node, chain: holder.chain }, face, text, true);
   const region = first ? regionFor(ctx, face, text(top), block === top) : [];
-  const lines = place([...region, ...own], face, ctx, avoid);
   // Short of room, the folder's name matters more than the tile's.
-  return lines || (region.length && own.length ? place(region, face, ctx, avoid) : null);
+  const lines = place([...region, ...own], face, ctx, avoid) || (region.length && own.length ? place(region, face, ctx, avoid) : null);
+  return owed ? { lines, named: Boolean(lines && region.length) } : { lines };
 }
+
+/** "Projects › target", in one size and only whole. On a narrow tile it wraps after the arrow. */
+function pathFor(ctx, { w, h }, folder, { name, note }) {
+  if (w < 56 || h < 32 || RAW.test(name)) return [];
+  const shown = `${folder} › ${name}`;
+  const room = (style) => w - PAD[style] * 2;
+  const face = ["medium", "small"].find((style) => fit(ctx, style, shown, room(style)));
+  if (face) return [{ face, text: shown }, ...noteFor(ctx, { w, h }, note)];
+  const rows = [`${folder} ›`, name];
+  return h > 52 && rows.every((row) => fit(ctx, "small", row, room("small"))) ? [...rows.map((row) => ({ face: "small", text: row })), ...(h > 72 ? noteFor(ctx, { w, h }, note) : [])] : [];
+}
+
+const noteFor = (ctx, { w, h }, note) => (note && h > 52 && widthOf(ctx, "small", note) <= w - 20 ? [{ face: "small", text: note }] : []);
+
+// Device ids, UUIDs and hashes. They need a letter and a digit, so dates and words are left alone.
+const RAW = /(^|\/ )(?=[^/]*\d)(?=[^/]*[a-f])([0-9a-f]{12,}|[0-9a-f]{6,}(-[0-9a-f]{4,})+)$/i;
 
 function regionFor(ctx, { w, h }, { name, size }, whole) {
   if (w < 56 || h < 32) return [];
@@ -167,9 +196,9 @@ function nameFor(ctx, block, { w, h }, text, below) {
   const quiet = block.type === "rest" || block.type === "own";
   const area = w * h;
   if (w < 48 || h < 40 || area < (quiet ? 15000 : 3600)) return [];
-  const { name, size } = text(block);
+  const { name, size, note } = text(block);
   // "4f" says nothing at a glance; the hover card has it. "uv" does.
-  if (!name || (block.depth > 1 && /^(.|[0-9a-f]{2})$/i.test(name))) return [];
+  if (!name || (block.depth > 1 && /^(.|[0-9a-f]{2})$/i.test(name)) || RAW.test(name)) return [];
   let face = quiet || below || area < 15000 || w < 120 ? "small" : "medium";
   let shown = fit(ctx, face, name, w - PAD[face] * 2);
   if (!shown) {
@@ -178,7 +207,7 @@ function nameFor(ctx, block, { w, h }, text, below) {
   }
   if (!shown) return [];
   const figure = !quiet && !below && area >= 15000 && w >= 120 && h > 72 && widthOf(ctx, "figure", size) <= w - 20;
-  return [{ face, text: shown }, ...(figure ? [{ face: "figure", text: size }] : [])];
+  return [{ face, text: shown }, ...(figure ? [{ face: "figure", text: size }] : []), ...noteFor(ctx, { w, h }, note)];
 }
 
 /** Stack the lines at the top left, moved down past anything in `avoid`. Null when they do not fit. */
@@ -189,7 +218,7 @@ function place(rows, { x, y, w, h }, ctx, avoid) {
   for (let pass = 0; pass <= avoid.length; pass += 1) {
     let base = start;
     const lines = rows.map(({ face, text }, i) => {
-      base += i ? (face === "figure" ? 19 : 20) : RISE[face];
+      base += i ? (face === "figure" ? 19 : rows[0].face === "small" ? 16 : 20) : RISE[face];
       return { face, text, x: x + pad, y: base };
     });
     const width = Math.max(...lines.map((line) => widthOf(ctx, line.face, line.text)));

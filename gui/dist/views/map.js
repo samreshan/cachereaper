@@ -2,7 +2,7 @@
 // maths live in core/map-*.js; this file owns state, input and the DOM.
 import { mixRect, project, reveal as opacityAt, Spring, viewport } from "../core/map-camera.js";
 import { kinds, legendFor, liftOf, MODES, painter } from "../core/map-color.js";
-import { blockAt, blockFor, blocksIn, cacheShares, cachesInside, canOpen, follow, indexFiles, layoutMap, neighbour } from "../core/map-layout.js";
+import { blockAt, blockFor, blocksIn, cacheShares, cachesInside, cardBeside, canOpen, follow, indexFiles, layoutMap, neighbour } from "../core/map-layout.js";
 import { drawReap, planReap } from "../core/map-reap.js";
 import { faceOf, paintMap, pixels, radiusOf, roundRect, writeLabel } from "../core/map-paint.js";
 
@@ -45,6 +45,7 @@ export default {
     this.hover = null;
     this.cursor = null; // keyboard position, a block
     this.drag = null;
+    this.menu = null; // what is open over the map and names its folders
     this.spotlight = null;
     this.pinned = null;
     this.size = { w: 0, h: 0, dpr: 1 };
@@ -188,6 +189,11 @@ export default {
 
   load(payload) {
     const nodes = payload?.nodes || [];
+    // Node ids mean something else from here on. A drag box or a menu that is
+    // still open was made from the old ones.
+    this.endDrag();
+    this.menu?.close();
+    this.menu = null;
     this.payload = payload;
     this.settle();
     this.scene = null;
@@ -313,7 +319,7 @@ export default {
   moreCrumbs(end, start = 0) {
     const { ui, tree } = this.ctx;
     const el = ui.h("button", { type: "button", class: "map-crumb map-crumb-more", "aria-label": "Folders in between", "aria-haspopup": "menu" }, this.icon("more", 14));
-    el.addEventListener("click", () => ui.menu(el, this.chain.slice(start, end).map((id) => ({ label: id ? tree.nameOf(id) : this.rootName(), icon: "folder", onSelect: () => this.go(id) })), { label: "Folders" }));
+    el.addEventListener("click", () => { this.menu = ui.menu(el, this.chain.slice(start, end).map((id) => ({ label: id ? tree.nameOf(id) : this.rootName(), icon: "folder", onSelect: () => this.go(id) })), { label: "Folders" }); });
     return el;
   },
 
@@ -323,8 +329,11 @@ export default {
     const { h } = ui;
     const layout = this.layout();
     const paint = this.painter();
-    const { findings } = this.ctx.store.state;
+    const findings = this.ctx.store.state.findings.filter((f) => this.ctx.tree.covers(this.current, f.node_id));
     const tiers = Object.fromEntries(["low", "medium", "high"].map((tier) => [tier, groups.tierInfo(tier, findings.filter((f) => f.tier === tier).map((f) => f.regen))]));
+    // One colour, two answers. Only the amber tier mixes them.
+    const back = findings.filter((f) => f.tier === "medium").map((f) => groups.isFinal(f.regen, "medium"));
+    if (back.includes(true) && back.includes(false)) tiers.medium = { ...tiers.medium, label: "Reinstall or can't undo" };
     const present = new Set(layout.blocks.filter((b) => b.type !== "frame" && b.w * b.h > 700).map(paint.key));
     ui.fill(this.legend, legendFor(this.mode, theme.isDark(), present, tiers).map(({ key, label, color }) => {
       const el = h("button", { type: "button", class: "map-key", "aria-pressed": String(this.pinned?.key === key && this.pinned !== null), dataset: this.mode === "safe" && key ? { tip: tiers[key].hint } : {} },
@@ -391,7 +400,10 @@ export default {
     if (block.type === "file") return { name: block.file.n, size };
     if (block.type === "rest") return { name: block.count > 1 ? `${this.ctx.format.count(block.count)} smaller` : "Smaller items", size };
     if (block.type === "own") return { name: "Other files", size };
-    return { name: block.chain ? block.chain.map(tree.nameOf).join(" / ") : block.node ? tree.nameOf(block.node) : this.rootName(), size };
+    const { nodes, findingByNode } = this.ctx.store.state;
+    const { t, g } = nodes[block.node];
+    const final = this.mode === "safe" && t && !tree.isGone(block.node) && this.ctx.groups.isFinal(findingByNode.get(block.node)?.regen || g, t);
+    return { name: block.chain ? block.chain.map(tree.nameOf).join(" / ") : block.node ? tree.nameOf(block.node) : this.rootName(), size, note: final ? "Can't undo" : "" };
   },
 
   surface(w = this.size.w, h = this.size.h) {
@@ -435,7 +447,7 @@ export default {
     this.hideTip();
     if (!this.payload?.nodes.length) return;
     this.scene = this.picture(this.current);
-    // The selection bar makes the map shorter. The keyboard stays on the block it just chose.
+    // The keyboard stays on its block.
     if (at) this.cursor = this.scene.layout.blocks.find((b) => b.type === at.type && b.node === at.node && b.file?.n === at.file?.n) || null;
     if (this.cursor) this.placeTip(this.cursor);
     this.blit();
@@ -866,13 +878,20 @@ export default {
     };
     // Something chosen inside a block that is drawn as one tile.
     for (const box of partial) { outline(box, 1.5); this.badge(g, box, blue, false); this.outlined.set(box, 1.5); }
+    // No wash on Review red: with blue over it, it turns pink. The outline and the tick say it.
     [g.fillStyle, g.globalAlpha] = paint.colors.wash;
-    for (const box of bounds) { trace(box); g.fill(); this.outlined.set(box, 2.5); }
+    const inside = (tile, b) => tile.x >= b.x && tile.y >= b.y && tile.x + tile.w <= b.x + b.w && tile.y + tile.h <= b.y + b.h;
+    const red = layout.blocks.filter((b) => b.type !== "frame" && paint.key(b) === "high");
+    for (const box of bounds) {
+      this.outlined.set(box, 2.5);
+      const washed = red.some((tile) => inside(tile, box)) ? layout.blocks.filter((b) => b.type !== "frame" && inside(b, box) && paint.key(b) !== "high") : [box];
+      for (const tile of washed) { trace(tile); g.fill(); }
+    }
     g.globalAlpha = 1;
     // Names go back on top of the wash.
     for (const [tile, label] of this.scene.words) {
       if (light && !paint.matches(tile, light.key)) continue;
-      if (bounds.some((b) => tile.x >= b.x && tile.y >= b.y && tile.x + tile.w <= b.x + b.w && tile.y + tile.h <= b.y + b.h)) writeLabel(g, label);
+      if (bounds.some((b) => inside(tile, b))) writeLabel(g, label);
     }
     for (const box of bounds) { outline(box, 2.5); this.badge(g, box, blue, true); }
   },
@@ -935,7 +954,7 @@ export default {
     this.stage.focus({ preventScroll: true });
     this.leaveCursor();
     const { x, y } = this.point(e);
-    this.drag = { x0: x, y0: y, x1: x, y1: y, moved: false, picked: [] };
+    this.drag = { x0: x, y0: y, x1: x, y1: y, moved: false, picked: [], payload: this.payload };
     try { this.stage.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ }
     this.paintOver();
   },
@@ -970,6 +989,7 @@ export default {
     const { drag } = this;
     if (!drag) return;
     this.endDrag();
+    if (drag.payload !== this.ctx.store.state.payload) return;
     if (drag.moved) {
       const { selection } = this.ctx;
       if (drag.picked.length) selection.setMany(drag.picked, true);
@@ -1102,22 +1122,26 @@ export default {
     const { selection, store: { state: { nodes, findingByNode } } } = ctx;
     const inside = block.type === "file" ? null : block.type === "frame" ? this.target(block) : block.node;
     const extra = [];
-    if (inside !== null && inside !== this.current && canOpen(nodes, this.files, inside)) extra.push({ label: "Zoom in", icon: "expand", onSelect: () => this.go(inside) });
+    // These carry node ids, which are only good for the scan they came from.
+    const { payload } = this;
+    const same = (act) => () => { if (payload === ctx.store.state.payload) act(); };
+    if (inside !== null && inside !== this.current && canOpen(nodes, this.files, inside)) extra.push({ label: "Zoom in", icon: "expand", onSelect: same(() => this.go(inside)) });
     const chosen = ctx.tree.selectedAncestor(block.node);
-    if (chosen !== null) extra.push({ label: "Deselect", icon: "close", onSelect: () => selection.remove(chosen) });
-    else if (selection.canSelect(block.node)) extra.push({ label: "Select for cleaning", icon: "check-circle", onSelect: () => selection.add(block.node) });
+    if (chosen !== null) extra.push({ label: "Deselect", icon: "close", onSelect: same(() => selection.remove(chosen)) });
+    else if (selection.canSelect(block.node)) extra.push({ label: "Select for cleaning", icon: "check-circle", onSelect: same(() => selection.add(block.node)) });
     // With no title bars, this is how the pointer reaches the folder around a tile.
     const { top } = block;
     if (top !== block) {
       const folder = top.chain ? top.chain[top.chain.length - 1] : top.node;
       const name = ctx.tree.nameOf(folder);
       const aim = ctx.tree.claimedAncestor(top.node) === null && this.aim(top);
-      if (aim && aim.what !== "it") extra.push({ label: `${aim.on ? "Select" : "Deselect"} ${aim.what.replace(" inside,", ` in ${name},`)}`, icon: aim.on ? "check-circle" : "close", onSelect: () => this.toggle(top) });
-      extra.push({ label: `Show ${name} in ${ctx.fileManager()}`, icon: "reveal", onSelect: () => ctx.reveal(ctx.tree.pathOf(folder)) });
+      if (aim && aim.what !== "it") extra.push({ label: `${aim.on ? "Select" : "Deselect"} ${aim.what.replace(" inside,", ` in ${name},`)}`, icon: aim.on ? "check-circle" : "close", onSelect: same(() => this.toggle(top)) });
+      const path = ctx.tree.pathOf(folder);
+      extra.push({ label: `Show ${name} in ${ctx.fileManager()}`, icon: "reveal", onSelect: () => ctx.reveal(path) });
     }
     const at = e.clientX || e.clientY ? e : this.anchorFor(block);
     const isFile = block.type === "file";
-    ctx.contextMenu(at, { path: this.pathOf(block), isFolder: !isFile, ruleId: isFile ? null : nodes[block.node].r, label: findingByNode.get(block.node)?.label || "" }, extra);
+    this.menu = ctx.contextMenu(at, { path: this.pathOf(block), isFolder: !isFile, ruleId: isFile ? null : nodes[block.node].r, label: findingByNode.get(block.node)?.label || "" }, extra);
   },
 
   anchorFor(block) {
@@ -1248,14 +1272,19 @@ export default {
     const { w, h } = this.tipBox;
     const stage = this.stage.getBoundingClientRect();
     const page = this.map.parentElement.getBoundingClientRect();
-    const px = e ? e.clientX : stage.left + block.x + Math.min(block.w, 60) - 14;
-    const py = e ? e.clientY : stage.top + block.y + Math.min(block.h, 60) - 14;
-    const right = px + 16 + w <= page.right - 10;
-    const below = py + 18 + Math.max(h, TIP_ROOM) <= page.bottom - 10;
-    const x = right ? px + 16 : px - w - 12;
-    // Clamping moves the card up or down only, so it stays clear of the pointer.
-    const y = Math.max(page.top + 8, Math.min(page.bottom - h - 8, below ? py + 18 : py - h - 12));
-    tip.style.transform = `translate3d(${Math.round(Math.max(page.left + 8, x) - page.left)}px, ${Math.round(y - page.top)}px, 0)`;
+    let x;
+    let y;
+    if (e) {
+      const px = e.clientX - page.left;
+      const py = e.clientY - page.top;
+      const below = py + 18 + Math.max(h, TIP_ROOM) <= page.height - 10;
+      x = Math.max(8, px + 16 + w <= page.width - 10 ? px + 16 : px - w - 12);
+      // Clamping moves the card up or down only, so it stays clear of the pointer.
+      y = Math.max(8, Math.min(page.height - h - 8, below ? py + 18 : py - h - 12));
+    } else {
+      ({ x, y } = cardBeside({ x: stage.left - page.left + block.x, y: stage.top - page.top + block.y, w: block.w, h: block.h }, { w, h }, { w: page.width, h: page.height }));
+    }
+    tip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
     tip.classList.add("is-open");
   },
 

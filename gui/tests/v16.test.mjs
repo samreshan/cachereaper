@@ -251,15 +251,18 @@ const say = (text) => process.stderr.write(`${text}\n`);
 const made = (command) => calls.filter((call) => call.command === command);
 const lastCall = (command) => made(command).at(-1)?.args;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Counts its own turns, not the clock: a Mac that sleeps must not look like a slow app.
 async function until(test, label, ms = 6000) {
-  const end = Date.now() + ms;
-  for (;;) {
+  for (let turn = 0; ; turn += 1) {
     const value = test();
     if (value) return value;
-    if (Date.now() > end) throw new Error(`timed out: ${label}`);
+    if (turn * 10 > ms) throw new Error(`timed out: ${label}`);
     await pause(10);
   }
 }
+// A test that never ends says nothing. This one ends in any case: a worker still runs when the main thread is stuck.
+const { Worker } = await import("node:worker_threads");
+new Worker(`let left = 180; setInterval(() => { left -= 1; if (left) return; require("node:fs").writeSync(2, "  FAIL  no result after 3 minutes\\n"); process.kill(process.pid, "SIGKILL"); }, 1000);`, { eval: true }).unref();
 /** A group of checks. A step that cannot be reached fails by name and the rest still run. */
 async function part(name, work) {
   try { await work(); } catch (error) { ok(false, `${name}: ${error.message}`); }
@@ -275,14 +278,22 @@ const type = (input, text) => { input.value = text; input.fire("input"); };
 const { VIEW_IDS, TITLES } = await import("../dist/core/shell.js");
 const { store } = await import("../dist/core/store.js");
 const { selection } = await import("../dist/core/selection.js");
-const { closeTop, h } = await import("../dist/core/ui.js");
+const { closeTop, h, hasOverlay } = await import("../dist/core/ui.js");
 await import("../dist/app.js");
 await until(() => store.state.config && made("update_check").length, "boot");
 
 const byId = (id) => document.getElementById(id);
 const overlay = () => byId("overlays").children.filter((el) => !el.classes.has("is-closing")).at(-1) || null;
 const sheet = (label) => until(overlay, label);
-const closeAll = () => { while (closeTop()); };
+// A sheet that is cleaning or testing stays open, and closeTop() still says it took the key.
+const closeAll = () => {
+  for (let open = -1; hasOverlay();) {
+    const now = byId("overlays").children.filter((el) => !el.classes.has("is-closing")).length;
+    if (now === open) throw new Error(`still open: ${textOf(overlay()).slice(0, 60)}`);
+    open = now;
+    closeTop();
+  }
+};
 const go = (id) => { closeAll(); button(byId("sidebar"), new RegExp(`^${TITLES[id]}`)).click(); return byId(`view-${id}`); };
 const idle = () => until(() => !store.state.scanning, "scan to finish");
 const pick = async (name) => { button(byId("toolbar"), "Choose what to scan").click(); button(await sheet("scan menu"), name).click(); };
@@ -542,6 +553,84 @@ await part("busy is not an error", async () => {
   button(view, "Activity").click();
   ok(problems.length === logged, "none of it is logged as a failure");
   clearToasts();
+});
+
+await part("a rescan under the pointer", async () => {
+  const { default: map } = await import("../dist/views/map.js");
+  const { rescan } = await import("../dist/core/scan.js");
+  go("map");
+  await pause(0);
+  // The next scan finds three folders more, so every number after them moves.
+  const answer = commands.scan_request;
+  const moved = (id) => (id > 0 ? id + 3 : id);
+  commands.scan_request = async (args) => {
+    const payload = await answer(args);
+    const [root, ...rest] = payload.nodes;
+    const extra = [0, 1, 2].map((i) => ({ ...rest[0], n: `new-${i}`, p: 0, c: [], s: 1, o: 1, f: 1, r: null, t: null }));
+    payload.nodes = [{ ...root, c: [1, 2, 3, ...root.c.map(moved)] }, ...extra, ...rest.map((node) => ({ ...node, p: moved(node.p), c: (node.c || []).map(moved) }))];
+    for (const finding of payload.findings) finding.node_id = moved(finding.node_id);
+    for (const file of payload.map_files || []) file.p = moved(file.p);
+    return payload;
+  };
+  const again = async () => { const { payload } = store.state; rescan(); await until(() => store.state.payload !== payload, "new results"); await idle(); };
+  const target = () => map.layout().blocks.find((b) => b.type === "child" && selection.canSelect(b.node) && b.w > 20 && b.h > 20);
+  const event = (x, y, more = {}) => ({ button: 0, pointerId: 1, clientX: x, clientY: y, preventDefault() {}, ...more });
+  const box = map.stage.getBoundingClientRect();
+  const sweep = (b) => {
+    map.pointerDown(event(box.left + b.x + 4, box.top + b.y + 4));
+    map.pointerMove(event(box.left + b.x + b.w - 4, box.top + b.y + b.h - 4));
+  };
+  try {
+    selection.clear();
+    let block = target();
+    sweep(block);
+    ok(map.drag.picked.includes(selection.resolve(block.node).id), "a drag box picks the cache under it");
+    map.pointerUp(event(0, 0));
+    ok(selection.has(selection.resolve(block.node).id), "and letting go selects it");
+
+    selection.clear();
+    block = target();
+    sweep(block);
+    const { drag } = map;
+    await again();
+    ok(!map.drag, "new results end a drag that is still held");
+    map.pointerUp(event(0, 0));
+    ok(!selection.size, "and letting go afterwards selects nothing");
+    // The same, had the new results not reached the map yet.
+    map.drag = { ...drag, moved: true };
+    map.pointerUp(event(0, 0));
+    ok(!selection.size, "not even from numbers that were kept");
+
+    block = target();
+    const { payload } = store.state;
+    map.openMenu(event(400, 300), block);
+    const menu = await sheet("map menu");
+    const items = buttons(menu).filter((el) => /^(Zoom in|Select|Deselect)/.test(nameOf(el)));
+    ok(items.some((el) => /^Select for cleaning/.test(nameOf(el))), "a cache can be selected from its menu");
+    await again();
+    ok(store.state.payload !== payload && !overlay(), "new results close the menu");
+    const { current } = map;
+    for (const el of items) el.click();
+    ok(!selection.size && map.current === current, "and nothing in it acts on the new scan");
+  } finally { commands.scan_request = answer; }
+  selection.clear();
+});
+
+await part("the first scan", async () => {
+  const { startScan } = await import("../dist/core/scan.js");
+  const { payload } = store.state;
+  const view = go("overview");
+  store.set({ payload: null }, "scan");
+  const scan = startScan({ skipAccess: true });
+  await until(() => store.state.scanning && find(view, "Stop scanning"), "progress");
+  ok(textOf(button(view, "Stop scanning")) === "Stop" && !find(byId("toolbar"), "Stop scanning"), "the Overview has one count and one Stop");
+  go("large");
+  ok(find(byId("toolbar"), "Stop scanning"), "elsewhere the toolbar has it");
+  go("overview");
+  ok(!find(byId("toolbar"), "Stop scanning"), "and gives it back");
+  await scan;
+  await idle();
+  ok(store.state.payload !== payload && find(byId("toolbar"), /^Rescan/), "then it offers Rescan");
 });
 
 await part("the map after a clean", async () => {
@@ -883,8 +972,8 @@ await part("waiting to close", async () => {
   button(box, /^Clean \d/).click();
   await until(() => store.state.changing, "cleaning");
   for (let i = 0; i < 2; i += 1) emit("waiting-to-close", { reason: "quit", activity: "clean", limit_ms: 300000 });
-  const words = "Finishing with your files first. CacheReaper will quit by itself when it is done.";
-  ok(textOf(line) === words, "a quit that waits says that it will happen by itself");
+  const words = "Finishing with your files first. CacheReaper will quit by itself when it is done, or when one item takes over 5 minutes.";
+  ok(textOf(line) === words, "a quit that waits says that it will happen by itself, and how long it waits");
   emit("waiting-to-close", { reason: "update", activity: "clean", limit_ms: 300000 });
   updateGaveUp();
   ok(textOf(line) === words, "and nothing takes that back");
