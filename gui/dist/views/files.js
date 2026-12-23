@@ -163,7 +163,7 @@ function createView(id) {
       });
 
       this.list = ui.virtualList({
-        items: [], rowHeight: ROW, key: (file) => file.path, label: copy.title,
+        items: [], rowHeight: ROW, key: (file) => file.path, role: "rowgroup",
         render: (file) => this.row(file),
         onActivate: (file) => ctx.reveal(file.path),
       });
@@ -173,12 +173,12 @@ function createView(id) {
           { id: "bar", label: "" },
           { id: "size", label: "Size", align: "end", sortable: true },
           { id: "age", label: "Last changed", align: "end", sortable: true, first: "asc" },
-          { id: "actions", label: "" },
+          { id: "actions", label: "", ariaLabel: "Actions" },
         ],
         sort: this.sort, direction: this.direction,
         onSort: (sort, direction) => { this.sort = sort; this.direction = direction; this.apply(); },
       });
-      this.table = ui.h("div", { class: "files-table" }, this.header, ui.h("div", { class: "list" }, this.list.el));
+      this.table = ui.h("div", { class: "files-table", role: "table", "aria-label": copy.title }, this.header, ui.h("div", { class: "list" }, this.list.el));
       this.none = ui.h("div");
       this.tally = ui.h("span", { class: "tabular", role: "status" });
 
@@ -222,6 +222,7 @@ function createView(id) {
       shown.sort((a, b) => flip * by(a, b) || b.reclaimable_size - a.reclaimable_size || (a.path < b.path ? -1 : 1));
 
       this.table.hidden = !shown.length;
+      this.table.setAttribute("aria-rowcount", String(shown.length + 1)); // with the header
       this.list.setItems(shown);
       const narrowed = shown.length !== this.files.length;
       this.tally.textContent = narrowed && shown.length ? `${plural(shown.length, "file")}, ${human(shown.reduce((sum, file) => sum + file.reclaimable_size, 0))}` : "";
@@ -253,15 +254,15 @@ function createView(id) {
         ondblclick: (event) => { if (!event.target.closest("button")) ctx.reveal(file.path); },
         oncontextmenu: (event) => ctx.contextMenu(event, { path: file.path, isFolder: false }, [{ label: "Show on map", icon: "map", onSelect: showOnMap }]),
       },
-      ui.h("div", { class: "files-name" },
+      ui.h("div", { class: "files-name", role: "cell" },
         ui.h("span", { class: "files-icon", dataset: { tip: kindLabel(file.category) } }, icon(categoryIcon(file.category), 18)),
         ui.h("div", { class: "row-text" },
           ui.h("div", { class: "row-title", dataset: { tip: file.name } }, file.name),
           ui.h("div", { class: "row-subtitle" }, ui.pathText(dirName(file.path))))),
       ui.h("div", { class: "files-bar", "aria-hidden": "true" }, ui.h("i", { style: { transform: `scaleX(${share})` } })),
-      ui.h("div", { class: "files-size tabular" }, human(file.reclaimable_size)),
-      ui.h("div", { class: "files-age tabular", dataset: file.mtime ? { tip: new Date(file.mtime * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) } : {} }, ago(file.mtime)),
-      ui.h("div", { class: "files-actions" },
+      ui.h("div", { class: "files-size tabular", role: "cell" }, human(file.reclaimable_size)),
+      ui.h("div", { class: "files-age tabular", role: "cell", dataset: file.mtime ? { tip: new Date(file.mtime * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) } : {} }, ago(file.mtime)),
+      ui.h("div", { class: "files-actions", role: "cell" },
         ui.button({ icon: "map", variant: "plain", tip: "Show on map", ariaLabel: `Show ${file.name} on map`, onClick: showOnMap }),
         ui.button({ icon: "reveal", variant: "plain", tip: `Show in ${ctx.fileManager()}`, ariaLabel: `Show ${file.name} in ${ctx.fileManager()}`, onClick: () => ctx.reveal(file.path) })));
     },

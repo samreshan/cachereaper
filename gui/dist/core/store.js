@@ -25,6 +25,9 @@ export const store = {
     progress: null,         // { phase, label, files, bytes, elapsedMs, cancelling, root, mode }
     scanError: null,        // message when a scan failed and there is nothing to show
     stale: false,
+    cleaned: false,         // something was cleaned since the scan, so its totals are too high
+    changing: false,        // files are being cleaned or moved; see core/scan.js
+    updating: false,        // an update is being installed and will restart the app
     config: null,
     theme: "system",        // system | light | dark (the preference)
     dark: false,            // what is on screen

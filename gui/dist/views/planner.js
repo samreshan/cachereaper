@@ -4,12 +4,13 @@
 // Nothing here can clean anything: a plan only fills the selection, and the
 // cleaning sheet checks every item again.
 import { formatDuration } from "../insights.js";
+import { howBack, isFinal } from "../core/groups.js";
 import { categoryIcon } from "../core/icons.js";
 import { clauseLabel, sortedInsights, targetBytes } from "../planner.js";
 
 const POLICIES = [
   { value: "safest", label: "Safest", hint: "Only things that rebuild on their own." },
-  { value: "balanced", label: "Balanced", hint: "Also things you can download or build again." },
+  { value: "balanced", label: "Balanced", hint: "Also things you can download or build again, and what is in the Trash." },
   { value: "maximum", label: "Maximum", hint: "Everything that can be suggested, including items to check one by one." },
   { value: "fastest-recovery", label: "Fastest recovery", hint: "Only what is quick to bring back, so you can keep working." },
 ];
@@ -78,9 +79,8 @@ const KIND_NAMES = {
   "cache-artifact": "Caches", "large-file": "Large files", "old-large-file": "Old large files", "exact-duplicate": "Duplicates", "similar-media": "Similar media",
   "application-data": "App data", "possible-leftover": "Leftovers", "project-regeneration": "Projects", "growth-anomaly": "Unusual growth", "storage-forecast": "Forecast",
 };
-const RISK_NAMES = { low: "Safe", medium: "Reinstall", high: "Review" };
 
-function clauseText(clause, human) {
+function clauseText(clause, human, tierName) {
   const value = clause?.value?.value;
   const op = { "greater-than": "over", "greater-than-or-equal": "at least", "less-than": "under", "less-than-or-equal": "at most" }[clause?.operator];
   if (clause.field === "size" && op) return `Size ${op} ${human(value).replace(".0 ", " ")}`;
@@ -89,7 +89,7 @@ function clauseText(clause, human) {
     return `Age ${op} ${amount[0]} ${amount[1]}${amount[0] === 1 ? "" : "s"}`;
   }
   if (clause.field === "kind") return KIND_NAMES[value] || clauseLabel(clause);
-  if (clause.field === "risk") return RISK_NAMES[value] || clauseLabel(clause);
+  if (clause.field === "risk") return tierName(value);
   if (clause.field === "category") return `Type is ${value}`;
   if (clause.field === "path") return `Path has “${value}”`;
   return clauseLabel(clause);
@@ -110,9 +110,9 @@ const RISK_NOTES = [
 const riskNote = (text) => { const known = RISK_NOTES.find(([pattern]) => pattern.test(text)); return known ? known[1] : text; };
 
 /** Rules say how to get something back as a phrase ("rebuilt on launch") or a command ("npm install"). */
-function restoreText(regen) {
+function restoreText(regen, tier) {
   const text = String(regen || "").trim();
-  if (!text || /^n\/a$/i.test(text)) return "";
+  if (!text || isFinal(text, tier) || /^n\/a\b/i.test(text)) return text ? howBack(text, tier).text : "";
   if (/^(re-?\w+(ed|t)|rebuilt|cannot|can be|created)\b/i.test(text)) return text.charAt(0).toUpperCase() + text.slice(1);
   return `To get it back: ${text}`;
 }
@@ -197,6 +197,8 @@ export default {
       const part = this.tab === "plan" ? this.planPart : this.askPart;
       if (part.parentNode !== body || body.childNodes.length > 1) ui.fill(body, part);
       if (this.scanId !== s.payload.scan_id) {
+        if (this.evidence !== s.payload.scan_id) this.forget();
+        this.evidence = s.payload.scan_id;
         this.scanId = s.payload.scan_id;
         this.showAll = false;
         if (this.tab === "plan") this.plan();
@@ -217,6 +219,15 @@ export default {
         action: ui.button({ label: "Scan", variant: "primary", size: "lg", onClick: () => scan.start() }),
       }));
     }
+  },
+
+  /** Answers point at node ids, which mean something else after a new scan. */
+  forget() {
+    const { ui } = this.ctx;
+    this.run += 1;
+    this.answers?.destroy();
+    this.answers = null;
+    for (const part of [this.outcome, this.steps, this.askResult]) ui.fill(part);
   },
 
   syncProgress() {
@@ -267,14 +278,15 @@ export default {
     if (!store.state.payload || this.tab !== "plan") return;
     const run = (this.run += 1);
     const target = targetBytes(this.amount, this.unit);
+    const { scan_id } = store.state.payload;
     if (!target) {
       ui.fill(this.outcome, ui.h("p", { class: "plan-notes" }, "Type how much space you need."));
       ui.fill(this.steps);
       return;
     }
     try {
-      const plan = await call("cleanup_plan", { input: { scan_id: store.state.payload.scan_id, target_bytes: Math.round(target), policy: this.policy, query: toFilter(this.filter) || null } });
-      if (run === this.run) this.drawPlan(plan);
+      const plan = await call("cleanup_plan", { input: { scan_id, target_bytes: Math.round(target), policy: this.policy, query: toFilter(this.filter) || null } });
+      if (run === this.run) this.drawPlan(plan, scan_id);
     } catch (error) {
       if (run !== this.run) return;
       ui.fill(this.outcome, this.problem(error));
@@ -288,7 +300,7 @@ export default {
     return ui.notice({ tone: rescan ? "info" : "warning", text, action: rescan && ui.button({ label: "Scan again", size: "sm", onClick: () => scan.rescan() }) });
   },
 
-  drawPlan(plan) {
+  drawPlan(plan, scanId) {
     const { ctx } = this;
     const { ui, human, icon, format } = ctx;
     const { h } = ui;
@@ -321,12 +333,12 @@ export default {
           h("p", null, facts.join(", "))),
         h("div", { class: "plan-outcome-actions" },
           !plan.target_met && this.policy !== "maximum" && ui.button({ label: `Try ${wider.label}`, onClick: () => this.setPolicy(wider.value) }),
-          cacheIds.length > 0 && ui.button({ label: "Review selection", variant: "primary", onClick: () => this.review(cacheIds) }))),
+          cacheIds.length > 0 && ui.button({ label: "Review selection", variant: "primary", onClick: () => this.review(cacheIds, scanId) }))),
       h("div", { class: "plan-meter" }, ui.capacityBar({
         height: 8, total: Math.max(planned, plan.target_bytes), label: `${human(planned)} planned, ${human(plan.target_bytes)} needed`,
         segments: ["low", "medium", "high"].map((tier) => {
           const bytes = actions.filter((action) => action.risk === tier).reduce((sum, action) => sum + action.estimated_reclaimable_bytes, 0);
-          return { value: bytes, tone: tier, label: `${human(bytes)} ${RISK_NAMES[tier].toLowerCase()}` };
+          return { value: bytes, tone: tier, label: `${this.tierName(tier, actions)}: ${human(bytes)}` };
         }),
       })),
       notes.length > 0 && h("ul", { class: "plan-notes" }, notes.map((note) => h("li", null, note))));
@@ -335,7 +347,15 @@ export default {
     ui.fill(this.steps,
       ui.sectionHeader("The plan, in order"),
       ui.list(shown.map((action, i) => this.step(action, i))),
-      shown.length < actions.length && h("div", { class: "plan-more" }, ui.button({ label: `Show all ${format.count(actions.length)}`, variant: "plain", onClick: () => { this.showAll = true; this.drawPlan(plan); } })));
+      shown.length < actions.length && h("div", { class: "plan-more" }, ui.button({ label: `Show all ${format.count(actions.length)}`, variant: "plain", onClick: () => { this.showAll = true; this.drawPlan(plan, scanId); } })));
+  },
+
+  /** Name of a tier for these plan actions, or for the whole scan. */
+  tierName(tier, actions = null) {
+    const { groups, store } = this.ctx;
+    const { findings, findingByNode } = store.state;
+    const found = actions ? actions.filter((action) => action.kind === "purge-cache").map((action) => findingByNode.get(action.node_ids?.[0])) : findings;
+    return groups.tierInfo(tier, found.filter((finding) => finding?.tier === tier).map((finding) => finding.regen)).label;
   },
 
   step(action, index) {
@@ -353,17 +373,18 @@ export default {
     const finding = store.state.findingByNode.get(action.node_ids?.[0]);
     const title = finding ? groups.findingName(finding) : format.baseName(path);
     const type = finding ? groups.ruleTitle(finding.rule_id, finding.label) : "";
-    const back = finding ? restoreText(finding.regen) : action.explanation;
+    const back = finding ? restoreText(finding.regen, finding.tier) : action.explanation;
     return ui.listRow({
       leading: number, title, tip: path, subtitle: type && type !== title ? [type, back].filter(Boolean).join(". ") : back,
-      meta: ui.tierBadge(action.risk), size: human(action.estimated_reclaimable_bytes),
+      meta: ui.tierBadge(action.risk, finding?.regen), size: human(action.estimated_reclaimable_bytes),
       onContext: (event) => ctx.contextMenu(event, { path, ruleId: finding?.rule_id, label: finding?.label }),
     });
   },
 
   /** Hand the cache part of the plan to the cleanup view that holds most of it. */
-  review(ids) {
+  review(ids, scanId) {
     const { selection, navigate, ui, store, groups, format } = this.ctx;
+    if (store.state.payload?.scan_id !== scanId) return;
     selection.replace(ids);
     if (!selection.size) {
       ui.toast("None of these can be cleaned right now.", { tone: "error" });
@@ -415,7 +436,7 @@ export default {
       const total = rows.reduce((sum, row) => sum + (row.estimated_reclaimable_bytes || 0), 0);
       const parsed = ui.h("div", { class: "ask-parsed" },
         ui.h("span", { class: "ask-count" }, rows.length ? `${format.plural(rows.length, "result")}${total ? `, ${human(total)}` : ""}` : "No results"),
-        clauses.map((clause) => ui.chip(clauseText(clause, human))));
+        clauses.map((clause) => ui.chip(clauseText(clause, human, (tier) => this.tierName(tier)))));
       this.answers?.destroy();
       this.answers = null;
       if (!rows.length) {
@@ -470,7 +491,7 @@ export default {
       title: type && type !== title ? `${title}, ${type}` : title,
       subtitle: path ? ui.pathText(path) : row.explanation,
       tip: row.explanation,
-      meta: isCache ? ui.tierBadge(row.risk) : others > 0 ? `and ${format.plural(others, "more place")}` : isFile && row.modified_at ? `Changed ${format.age(row.modified_at)}${format.age(row.modified_at) === "today" ? "" : " ago"}` : null,
+      meta: isCache ? ui.tierBadge(row.risk, finding?.regen) : others > 0 ? `and ${format.plural(others, "more place")}` : isFile && row.modified_at ? `Changed ${format.age(row.modified_at)}${format.age(row.modified_at) === "today" ? "" : " ago"}` : null,
       size: row.estimated_reclaimable_bytes ? human(row.estimated_reclaimable_bytes) : "",
       trailing: path ? ui.button({ icon: "reveal", variant: "plain", size: "sm", tip: `Show in ${ctx.fileManager()}`, onClick: () => ctx.reveal(path) }) : null,
       selected: node !== null && selection.has(node),

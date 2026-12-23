@@ -84,6 +84,9 @@ export async function checkForUpdate(ctx, { manual = false, quiet = false } = {}
 /** Download, verify and install the waiting update. On success the app restarts. */
 export async function installUpdate(ctx) {
   if (updates.state.status === "installing" || !updates.state.info) return;
+  // Installing restarts the app, which must not happen in the middle of a delete.
+  if (ctx.store.state.changing) { ctx.ui.toast(ctx.scan.busyReason()); return; }
+  ctx.store.state.updating = true;
   set({ status: "installing", progress: null, error: "" });
   try {
     progressBound = progressBound || ctx.listen("update-progress", (progress) => {
@@ -94,6 +97,7 @@ export async function installUpdate(ctx) {
   } catch (error) {
     console.error(error);
     const message = errorText(error);
+    ctx.store.state.updating = false;
     dismissed = false;
     set({ status: "available", progress: null, error: message });
     ctx.ui.toast(`Update failed: ${message}`, { tone: "error" });
@@ -181,13 +185,15 @@ function updateCard(ctx) {
   const { info } = updates.state;
   const controls = installControls(ctx);
   const later = ui.button({ label: "Later", size: "sm", variant: "plain", onClick: () => { dismissed = true; drawNotice(); } });
+  const news = h("button", { type: "button", class: "notice-link", onclick: () => openNotes(ctx) }, "What is new");
   drawnSync = () => {
     controls.sync();
     later.hidden = updates.state.status === "installing";
+    news.hidden = later.hidden;
   };
   return h("section", { class: "notice-card", "aria-label": "Update available" },
     h("strong", null, `Version ${info.version} is ready`),
-    h("button", { type: "button", class: "notice-link", onclick: () => openNotes(ctx) }, "What is new"),
+    news,
     controls.progress,
     h("div", { class: "notice-card-actions" }, controls.install, later));
 }

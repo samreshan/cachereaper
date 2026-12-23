@@ -18,8 +18,9 @@ export const NAV = [
 export const VIEW_IDS = [...NAV.flatMap((section) => section.items.map(([id]) => id)), "settings"];
 export const TITLES = Object.fromEntries([...NAV.flatMap((section) => section.items), ["settings", "Settings"]]);
 
-// Views where chosen items make sense; elsewhere the bar would hide content.
-const SELECTION_VIEWS = new Set(["overview", "map", "apps", "developer", "system", "planner"]);
+// Views where chosen items make sense; elsewhere the bar would hide content. The
+// Overview has its own Review and clean, for a different amount.
+const SELECTION_VIEWS = new Set(["map", "apps", "developer", "system", "planner"]);
 const DRAG = { "data-tauri-drag-region": "" };
 const root = document.documentElement;
 
@@ -100,7 +101,10 @@ function buildSidebar(navigate) {
     notice,
     select(id) {
       for (const [key, entry] of entries) {
-        if (key === id) entry.el.setAttribute("aria-current", "page");
+        if (key === id) {
+          entry.el.setAttribute("aria-current", "page");
+          entry.el.scrollIntoView({ block: "nearest" });
+        }
         else entry.el.removeAttribute("aria-current");
       }
     },
@@ -117,7 +121,7 @@ function buildSidebar(navigate) {
       volume.hidden = !total;
       if (!total) return;
       const used = Math.max(0, total - (stats.volume_free || 0));
-      const safe = Math.min(groups.safe, used);
+      const safe = Math.min(selection.safe().bytes, used); // the same number as the Overview
       free.textContent = `${human(stats.volume_free || 0)} free`;
       volume.setAttribute("aria-label", `Storage. ${human(stats.volume_free || 0)} free of ${human(total)}. Open Overview.`);
       fill(meter, capacityBar({
@@ -133,16 +137,14 @@ function buildToolbar() {
   const title = h("div", { class: "toolbar-title", ...DRAG });
   const leading = h("div", { class: "toolbar-leading", ...DRAG });
   const viewTools = h("div", { class: "toolbar-view" });
-  const stale = button({ label: "Files changed", icon: "refresh", size: "md", class: "stale-chip", tip: "Something changed on disk since this scan. Scan again to update.", onClick: () => rescan() });
-  stale.hidden = true;
   const control = h("div", { class: "scan-control", role: "group", "aria-label": "Scan" });
-  fill(host, title, leading, h("div", { class: "toolbar-trailing" }, viewTools, stale, control));
+  fill(host, title, leading, h("div", { class: "toolbar-trailing" }, viewTools, control));
 
   const progressText = h("span", { class: "tabular" });
   let shown = null;
+  let again = null; // the Rescan button, which also says when files have changed
   function sync() {
     const { scanning, payload, progress } = store.state;
-    stale.hidden = !store.state.stale || scanning;
     const mode = scanning ? "busy" : payload ? "again" : "first";
     if (mode !== shown) {
       shown = mode;
@@ -152,8 +154,16 @@ function buildToolbar() {
       } else {
         const more = h("button", { type: "button", class: "scan-more", "aria-haspopup": "menu", "aria-label": "Choose what to scan" }, icon("chevron-down", 12));
         more.addEventListener("click", () => menu(control, scanMenuItems(), { align: "end", label: "What to scan" }));
-        fill(control, h("button", { type: "button", dataset: { tip: payload ? `Scan again ${keyLabel("R")}` : `Scan your home folder ${keyLabel("R")}` }, onclick: () => rescan() }, icon(payload ? "refresh" : "scan", 16), payload ? "Rescan" : "Scan"), more);
+        again = h("button", { type: "button", onclick: () => rescan() }, icon(payload ? "refresh" : "scan", 16), payload ? "Rescan" : "Scan");
+        fill(control, again, more);
       }
+    }
+    if (!scanning) {
+      const changed = Boolean(payload && store.state.stale);
+      again.classList.toggle("is-stale", changed);
+      again.dataset.tip = changed ? "Files changed on disk since this scan. Scan again to update." : `${payload ? "Scan again" : "Scan your home folder"} ${keyLabel("R")}`;
+      if (changed) again.setAttribute("aria-label", "Rescan, files changed");
+      else again.removeAttribute("aria-label");
     }
     if (scanning) progressText.textContent = progress?.cancelling ? progress.label : progress?.files ? `${count(progress.files)} files` : "Scanning";
   }
@@ -193,7 +203,7 @@ export function createShell({ navigate, onReview }) {
   toolbar.sync();
 
   store.subscribe((change) => {
-    if (change === "scan" || change === "config") sidebar.sync();
+    if (change === "scan" || change === "config" || change === "stale") sidebar.sync();
     if (change === "scan" || change === "progress" || change === "stale") toolbar.sync();
     if (change === "scan" || change === "selection" || change === "view") syncSelection();
   });

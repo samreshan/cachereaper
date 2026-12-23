@@ -26,8 +26,8 @@ finding and guards that make it hard to delete something you wanted.
 each kind of file, a full-window map of your disk, and a signed and notarized
 macOS build. Read the [release notes](RELEASE_NOTES.md).
 
-**Nothing is deleted without a rule**, and every rule carries a tier and a
-"here's how you get it back" note. **Build artifacts must prove what they are** —
+**Nothing is deleted without a rule**, and every rule carries a tier and a note
+on how you get it back, or that you cannot. **Build artifacts must prove what they are** —
 a `target/` is only a Rust build if `Cargo.toml` sits beside it; ambiguous names
 like `dist/` are claimed only when git already ignores them. **Dry-run is the
 default.**
@@ -142,26 +142,26 @@ file:
 | --- | --- |
 | **Overview** | disk use by category, what can be cleaned, and how fast the disk is filling |
 | **Disk Map** | a treemap of everything scanned. **Perspective** hides the rest of the window |
-| **App Caches**, **Developer Junk**, **System Junk** | what the rules found. Tick items and clean them |
-| **Large Files**, **Old Files** | show in Finder only, never deleted by cachereaper |
-| **Duplicates** | exact copies, proven by reading the files. Move one to the Trash or quarantine |
-| **Leftovers** | data from apps that no longer seem to be installed. Show in Finder only |
+| **App Caches**, **Developer Junk**, **System Junk** | what the rules found. Safe items start ticked, and you review everything before it is cleaned |
+| **Large Files**, **Old Files** | view only: show in Finder, never deleted from here |
+| **Duplicates** | exact copies, proven by reading the files. Move one to the Trash or quarantine. Similar photos, videos and audio are view only |
+| **Leftovers** | data from apps that no longer seem to be installed, and projects whose build files you can make again. View only |
 | **Planner** | ask a question about the scan, or plan how to free a set amount |
 | **History** | cleanup receipts, quarantine and past scans |
 
-Colour means risk and nothing else: green, amber and red are the three tiers.
-On the map, selecting anything inside a `node_modules` selects *that folder*, not
+Green, amber and red are the three risk tiers in every list. The map starts with
+the same colours and can show kind or age instead. On the map, selecting anything inside a `node_modules` selects *that folder*, not
 *those 400 files*.
 
 **Settings** (⌘,) has the theme (System, Light or Dark), folder access, profiles,
-exclusions and updates.
+exclusions, reference folders, updates and privacy.
 
 ### What to scan
 
 The menu beside **Scan** chooses where to look: your home folder (the default),
 the entire disk, a folder you choose, or a saved profile. Scanning the entire
 disk is for looking: cleaning stays inside your home folder, and anything found
-outside it is marked **review only**. To clean an external drive or another
+outside it is marked **view only**. To clean an external drive or another
 folder outside home, choose that folder itself.
 
 ### Scan depth
@@ -171,11 +171,13 @@ separate depths:
 
 | depth | reads | produces |
 | --- | --- | --- |
-| **Standard** | file metadata, never contents | everything except Duplicates. The default |
-| **Known caches only** | directory metadata and rule markers | known caches and build artifacts. Faster, in the advanced options |
-| **Duplicates** | Standard, plus the contents of possible copies | exact duplicates, proven with full SHA-256 hashes. Started from Duplicates or the advanced options |
+| **Everything** | names, sizes and dates, plus the few small marker files a rule needs. Never the contents of your own files | everything except Duplicates. The default |
+| **Known caches only** | directory metadata and rule markers | known caches and build artifacts. Faster |
+| **Compare file contents** | Everything, plus the contents of possible copies and similar media | exact duplicates, proven with full SHA-256 hashes, and similar media |
 
-The rest of this section calls these Whole Disk, Cache and All Files.
+The last two are under **Advanced** in the scan menu, and **Duplicates** starts
+the last one too. The rest of this section calls the three Whole Disk, Cache and
+All Files.
 
 Whole Disk insights are read-only. Personal files are never sent through the
 cache deletion path. In All Files mode, one member of a fully verified duplicate
@@ -206,12 +208,12 @@ records without that evidence remain restorable but cannot be expired.
 
 **History** projects cleanup receipts, quarantine manifests, and
 native Trash transaction events into one chronological audit view. Interrupted
-moves are never presented as successful: they become an explicit
-`recovery-required` state with the correct recovery location.
+moves are never presented as successful: they are marked **Interrupted** or
+**Needs attention**.
 
 Completed Cache, Whole Disk, and All Files scans also publish immutable local
-summaries under `~/.cachereaper/index/`. A later scan shows allocated, logical,
-file-count, category, and directory growth against the latest snapshot for the
+summaries under `~/.cachereaper/index/`. A later scan shows size on disk,
+file-count, kind, and folder growth against the latest snapshot for the
 same root, filesystem identity, and mode. Only the newest 20 snapshots per
 root/mode are retained.
 
@@ -221,15 +223,17 @@ being read again; mutations get a new key and are rehashed. The cache is bounded
 and age-pruned. A corrupt or newer hash-index schema produces a visible warning
 and is rebuilt; unreadable snapshot records are ignored. Neither can block
 startup or become action authority. Cross-platform
-filesystem notifications invalidate duplicate evidence and reveal a snapshot
-refresh control whenever the scanned root changes.
+filesystem notifications invalidate duplicate evidence and show a **Files
+changed** button, which scans again, whenever the scanned root changes.
 
-The **Ask** workspace compiles a deliberately small natural-language grammar
-into a visible typed filter over the current evidence. It accepts size, age,
-category, path, risk, insight kind, recovery method, and provenance clauses;
-unknown grammar and command-like input fail closed. The **Plan** workspace turns
+**Ask**, in the Planner, turns a question into a small typed filter over the
+current evidence and shows how it was understood. The filter accepts size, age,
+category, path, risk, insight kind, recovery method, and provenance clauses.
+Words it does not know become a search in file paths, and the scanner refuses
+anything outside that grammar, so a question can never run a command. **Make a
+plan** turns
 a target size and Safest, Balanced, Maximum, or Fastest Recovery policy into a
-deterministic, snapshot-bound review plan. Plans never execute themselves,
+deterministic review plan, bound to that scan. Plans never execute themselves,
 never add paths, and distinguish immediately reclaimable cache space from space
 that remains occupied until system Trash is emptied. Protected reference roots
 are excluded from duplicate actions.
@@ -247,7 +251,7 @@ model.
 All Files scans now add bounded, local similar-media analysis. Images use a
 decoded perceptual difference hash; video and audio use eight evenly spaced,
 streamed samples. Results expose an algorithm and minimum similarity score, are
-clearly labelled **review only**, and never inherit the exact-duplicate Trash or
+labelled **View only**, and never inherit the exact-duplicate Trash or
 quarantine actions. The analyzer considers at most 256 candidates and 64 groups
 per media kind, rejects files over 512 MB, caps decoded images at 40 megapixels
 and 192 MB of decoder allocation, and discards partial groups after cancellation.
@@ -281,7 +285,8 @@ Folders designated as **immutable reference roots** remain in scans and can act
 as master copies when proving duplicates. CacheReaper blocks cache deletion,
 quarantine, restore, and deletion of any ancestor folder that would modify a
 reference root. These boundaries are shared by the desktop app and CLI; ignoring
-saved scan exclusions never disables them. Manage them in **Settings**.
+saved scan exclusions never disables them. Manage them in **Settings**, under
+**Scanning**.
 
 ### Folder access
 
@@ -289,8 +294,8 @@ macOS gates three folders, Desktop, Documents and Downloads, and left alone it
 raises a consent dialog for each one mid-scan. cachereaper asks for them up front
 instead, in one screen, with a switch each. Aim it at a project directory and it
 asks for nothing at all. Answers live in `~/.cachereaper/config.json`, and a
-folder you allowed can be handed back from the same screen, which resets macOS to
-asking again.
+folder you allowed can be handed back in **Settings**, under **Permissions**,
+which resets macOS to asking again.
 
 **The scan itself never raises a dialog.** A folder you have not allowed is not
 read, and the Photos library, Contacts, Calendars and Reminders are never read at
@@ -302,12 +307,13 @@ last time, because the app moved to a permanent Developer ID signature.
 ### Scan accounting, profiles, and cancellation
 
 The Map is always sized by **reclaimable bytes**: the scanner’s conservative
-estimate of blocks that deleting a file can release. Scan Health separately
-shows **allocated-reference bytes** (`st_blocks`-style references), **logical
-bytes** (file lengths), and shared/snapshot bytes where the filesystem exposes
-them. Sparse files, cloud placeholders, hard links, APFS clones, and snapshots
+estimate of blocks that deleting a file can release. **Scan details**, at the end
+of the Overview, separately shows the size **with shared copies**
+(`st_blocks`-style references), the **logical size** (file lengths), and the
+bytes **shared by several files** where the filesystem exposes them. Sparse files, cloud placeholders, hard links, APFS clones, and snapshots
 mean those values need not agree or fit neatly inside physical capacity. An
-impossible total is shown as a warning and is never silently clamped.
+impossible total is never hidden: the Overview limits its bar to what the disk
+reports and says so.
 
 Profiles save one absolute root plus profile-specific path and rule exclusions.
 Global exclusions apply everywhere. Path exclusions are empty visible
@@ -330,8 +336,8 @@ about your machine is sent, and nothing is installed without being asked for.
 This tool deletes files, so the binary that does that is not something to swap
 out quietly.
 
-**Settings** has the version, a **Check for updates** button, and a switch for
-checking on launch.
+**Settings**, under **Updates**, has the version, a **Check now** button, and a
+**Check automatically** switch.
 
 Every update is signed with a key whose public half is compiled into the app, and
 a download that does not match it is refused. That check is separate from Apple's
@@ -350,7 +356,7 @@ by hand, before they can start doing this themselves.
 
 ## What it detects
 
-~55 known cache locations: npm, yarn, pnpm, bun, pip, uv, poetry, cargo, go,
+94 known cache locations, 58 of which apply on macOS and 61 on Windows: npm, yarn, pnpm, bun, pip, uv, poetry, cargo, go,
 gradle, maven, NuGet, composer, CocoaPods, SwiftPM, deno, Homebrew, Playwright,
 Puppeteer, Prisma, Xcode DerivedData and archives, CoreSimulator (including the
 system-wide simulator dyld caches, with `--system`), Google Updater downloads,
@@ -422,7 +428,8 @@ exist in both languages, held honest by shared vectors both suites assert
 against.
 
 ```bash
-./gui/dev.sh ~/Programming                        # map in a browser, no desktop build
+./gui/dev.sh ~/Programming                        # the app in a browser, no desktop build
+./gui/dev.sh --demo                               # the same with made-up files
 ./gui/release.sh                                  # universal .app + .dmg, ad-hoc signed
 
 python3 -m unittest discover -s tests             # CLI

@@ -49,3 +49,5 @@
   .duplicates-copy::before { left: 32px; }
   .duplicates-more { padding-left: 32px; }
 }
+.duplicates-copy.is-target { background: var(--blue-soft); }
+.duplicates-copy:focus { outline: none; }

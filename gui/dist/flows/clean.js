@@ -4,33 +4,13 @@
 // the phrase and the targets are worked out again at the moment of the click,
 // `delete_targets` gets exactly { targets }, every skipped item is shown with
 // its reason, and the same place is scanned again afterwards.
+import { howBack } from "../core/groups.js";
 import { errorText } from "../core/ipc.js";
 
 const TIER_ORDER = ["high", "medium", "low"];
 const PATHS_PER_PAGE = 100;
 
-const NO_WAY_BACK = /^(cannot|can't|can not)\b/i;
-const NOT_NEEDED = /^n\/a\b[\s:-]*(.*)$/i;
 const sentence = (text) => { const value = String(text || "").trim(); return value ? value.charAt(0).toUpperCase() + value.slice(1) : ""; };
-
-/** True when the rule itself says the content does not come back. */
-export const isFinal = (regen, tier) => {
-  const text = String(regen || "").trim();
-  return NO_WAY_BACK.test(text) || (tier !== "low" && NOT_NEEDED.test(text));
-};
-
-/**
- * One line on how to get something back, as { lead, text }. Rules write a
- * command, a phrase, "cannot be ..." or "n/a", sometimes with a reason after it.
- */
-export function howBack(regen, tier) {
-  const text = String(regen || "").trim();
-  if (!text) return { lead: "", text: "No steps are recorded for getting this back" };
-  const none = NOT_NEEDED.exec(text);
-  if (none) return { lead: "", text: sentence(none[1]) || (tier === "low" ? "Nothing needs it back" : "Cannot be brought back") };
-  if (NO_WAY_BACK.test(text)) return { lead: "", text: sentence(text) };
-  return { lead: "To get it back: ", text };
-}
 
 /** Backend lines read "path: why". Paths can contain ": ", so match known ones. */
 export function splitSkipped(line, targets) {
@@ -58,8 +38,9 @@ let isOpen = false;
 export async function openClean(ctx) {
   const { store, selection, ui } = ctx;
   if (isOpen) return false;
-  if (store.state.scanning) {
-    ui.toast("Wait for the scan to finish, then clean.");
+  const busy = ctx.scan.busyReason();
+  if (busy) {
+    ui.toast(busy);
     return false;
   }
   if (!selection.stats().count) return false;
@@ -130,6 +111,7 @@ function run(ctx) {
     if (!selection.stats().count) { box.close(); return; }
     trial = null;
     renderReview();
+    if (!box.el.contains(document.activeElement)) box.el.focus({ preventScroll: true });
   }
 
   const exact = (bytes) => `${format.count(bytes)} bytes`;
@@ -177,13 +159,12 @@ function run(ctx) {
   }
 
   function sectionBlock(section) {
-    const info = groups.TIERS[section.id];
-    // Emptying the Trash is medium risk, but "you can get it back" is not true of it.
-    const final = section.id === "medium" && section.rows.some((rule) => isFinal(rule.regen, rule.tier));
+    const regens = section.rows.map((rule) => rule.regen);
+    const info = section.id === "none" ? null : groups.tierInfo(section.id, regens);
     return h("section", { class: "clean-section" },
       h("div", { class: "clean-section-head" },
-        info ? ui.tierBadge(section.id) : ui.chip("Not recognized", "warning"),
-        h("span", { class: "clean-section-hint" }, final ? "Read the notes. Some of this does not come back." : info ? info.hint : ""),
+        info ? ui.tierBadge(section.id, regens) : ui.chip("Not recognized", "warning"),
+        h("span", { class: "clean-section-hint" }, info ? info.hint : ""),
         h("span", { class: "clean-section-size tabular" }, human(section.bytes))),
       !info && ui.notice({
         tone: "warning",
@@ -213,7 +194,7 @@ function run(ctx) {
     confirmButton = ui.button({ label: `Clean ${human(bytes)}`, variant: phrase ? "danger" : "primary", disabled: Boolean(phrase) && typed !== phrase, onClick: clean });
     trialButton = ui.button({ label: "Test without deleting", variant: "plain", class: "clean-trial", tip: "Checks every item the way cleaning does, and removes nothing.", onClick: test });
 
-    const reasons = [high && `${plural(high, "item")} to review`, unclassified && `${plural(unclassified, "item")} not matched by any rule`].filter(Boolean).join(", ");
+    const reasons = [high && `${plural(high, "high-risk item")} (marked Review) that may not come back`, unclassified && `${plural(unclassified, "item")} not matched by any rule`].filter(Boolean).join(", ");
     const input = phrase && ui.textField({
       value: typed, label: `Type ${phrase} to confirm`,
       onInput: (value) => { typed = value; confirmButton.disabled = value !== phrase; },
@@ -280,7 +261,7 @@ function run(ctx) {
 
     let result;
     try {
-      result = await call("delete_targets", { targets });
+      result = await scan.changeFiles(() => call("delete_targets", { targets }));
     } catch (error) {
       console.error(error);
       stage = "review";
@@ -291,6 +272,11 @@ function run(ctx) {
       return;
     }
     cleaned = result.removed > 0;
+    if (cleaned) {
+      // True even if the scan below is stopped: these are gone, and the totals still count them.
+      selection.clear();
+      store.set({ stale: true, cleaned: true }, "stale");
+    }
     const receipt = result.receipt_id
       ? await within(call("history_detail", { receiptId: result.receipt_id }).catch((error) => { console.error(error); return null; }), 4000)
       : null;

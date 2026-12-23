@@ -14,7 +14,7 @@ export const MODE_DETAILS = Object.freeze({
 });
 
 export function normalizeMode(mode) {
-  return Object.hasOwn(MODE_DETAILS, mode) ? mode : "cache";
+  return Object.prototype.hasOwnProperty.call(MODE_DETAILS, mode) ? mode : "cache";
 }
 
 export function analysisMetrics(analysis = {}) {

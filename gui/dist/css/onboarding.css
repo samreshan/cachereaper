@@ -2,7 +2,7 @@
 .onboarding-sheet .sheet-body { padding: 36px 36px 24px; }
 .onboarding-sheet .sheet-footer { align-items: center; }
 .onboarding-step { animation: onboarding-in var(--slow) var(--ease); }
-@keyframes onboarding-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes onboarding-in { from { transform: translateY(6px); } to { transform: none; } }
 .onboarding-head { text-align: center; }
 .onboarding-mark { display: block; margin: 0 auto 18px; image-rendering: pixelated; }
 .onboarding-title { outline: none; font: 700 26px / 1.15 var(--font-display); letter-spacing: -0.022em; }
@@ -41,6 +41,6 @@
   .onboarding-points li + li { margin-top: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .onboarding-step { animation-name: onboarding-fade; }
+  .onboarding-step { animation: none; }
 }
-@keyframes onboarding-fade { from { opacity: 0; } to { opacity: 1; } }
+

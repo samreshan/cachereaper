@@ -434,16 +434,14 @@ export default {
     const retention = ui.select({ size: "sm", label: "Allow deleting quarantined files", value: days, options, onChange: async (value) => { if (!(await this.save("quarantine_retention_set", { days: value }))) retention.setValue(days); } });
     const { payload } = store.state;
     const report = diagnostics(payload || {}, { home: payload?.home_path || store.state.homePath || "", platform: navigator.platform, version: store.state.version || "unknown" });
-    const offload = h("span", null, "Checking…");
-    const model = h("span", null, "Checking…");
-    call("offload_status").then((status) => { offload.textContent = offloadSummary(status); }).catch(() => { offload.textContent = "Status not available."; });
-    call("local_ai_status").then((status) => { model.textContent = status.enabled ? "On, and only on this computer. It can help with wording. It cannot choose what is cleaned." : "Not in this build. Fixed rules make every suggestion."; }).catch(() => { model.textContent = "Status not available."; });
+    const local = ui.list(ui.listRow({ leading: icon("shield", 18), title: "Scans stay here", subtitle: "File names, sizes and results are never sent anywhere. CacheReaper only goes online to check for updates and download them. Suggestions come from fixed rules." }));
+    // Only builds that have these features mention them.
+    const mention = (name, title, subtitle) => local.append(ui.listRow({ leading: icon(name, 18), title, subtitle }));
+    call("offload_status").then((status) => { if (status.compiled) mention("external", "Moving files to other storage", offloadSummary(status)); }).catch(console.error);
+    call("local_ai_status").then((status) => { if (status.enabled) mention("bolt", "Local AI model", "On, and only on this computer. It can help with wording. It cannot choose what is cleaned."); }).catch(console.error);
     return [
       ui.sectionHeader("On this computer"),
-      ui.list(
-        ui.listRow({ leading: icon("shield", 18), title: "Scans stay here", subtitle: "File names, sizes and results are never sent anywhere. CacheReaper only goes online to check for updates and download them." }),
-        ui.listRow({ leading: icon("external", 18), title: "Moving files to other storage", subtitle: offload }),
-        ui.listRow({ leading: icon("bolt", 18), title: "Local AI model", subtitle: model })),
+      local,
       ui.sectionHeader("Records"),
       ui.list(
         ui.listRow({ title: "Allow deleting quarantined files", subtitle: "Nothing is deleted on its own. This only sets when you may do it.", trailing: retention }),

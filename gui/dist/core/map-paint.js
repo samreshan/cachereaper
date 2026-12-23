@@ -57,15 +57,16 @@ export function radiusOf(block, outer) {
  */
 export function paintMap(ctx, { layout, paint, text, corner = null, radius = 8 }) {
   const { colors } = paint;
+  ctx.globalAlpha = 1;
   ctx.fillStyle = colors.base;
   ctx.fillRect(0, 0, layout.width, layout.height);
   ctx.textBaseline = "alphabetic";
 
-  const label = (face, value, x, y, room, alpha, align = "left") => {
+  // Always at full strength: inkOn() leaves no room to fade. Weight and size set the order.
+  const label = (face, value, x, y, room, align = "left") => {
     const shown = fit(ctx, face, value, room);
     if (!shown) return 0;
     ctx.font = FACES[face];
-    ctx.globalAlpha = alpha;
     ctx.textAlign = align;
     ctx.fillText(shown, x, y);
     return widthOf(ctx, face, shown);
@@ -74,7 +75,6 @@ export function paintMap(ctx, { layout, paint, text, corner = null, radius = 8 }
   for (const block of layout.blocks) {
     const { x, y, w, h } = block;
     const fill = paint.fill(block);
-    ctx.globalAlpha = 1;
     ctx.fillStyle = fill;
     roundRect(ctx, x, y, w, h, radiusOf(block, radius));
     ctx.fill();
@@ -112,8 +112,8 @@ export function paintMap(ctx, { layout, paint, text, corner = null, radius = 8 }
       const room = right - left - sizeWidth - 10;
       // The name matters more than the size.
       const both = room > 40 && (w > 170 || widthOf(ctx, face, name) <= room);
-      const used = label(face, name, left, base, both ? room : right - left, 0.92);
-      if (used && both) label("size", size, right, base, sizeWidth + 1, 0.62, "right");
+      const used = label(face, name, left, base, both ? room : right - left);
+      if (used && both) label("size", size, right, base, sizeWidth + 1, "right");
       continue;
     }
 
@@ -131,9 +131,8 @@ export function paintMap(ctx, { layout, paint, text, corner = null, radius = 8 }
     const line = face === "large" ? 19 : face === "medium" ? 17 : 14;
     const base = y + (big ? line + 5 : h < 26 ? Math.round(h / 2) + 4 : 16);
     const inset = big ? 4 : 0;
-    const used = label(face, name, left + inset, base, right - left - inset, quiet ? 0.6 : 0.9);
-    if (used && h > base - y + line + 2 && widthOf(ctx, big ? "figure" : "size", size) <= right - left - inset) label(big ? "figure" : "size", size, left + inset, base + line, right - left - inset, quiet ? 0.5 : 0.64);
+    const used = label(face, name, left + inset, base, right - left - inset);
+    if (used && h > base - y + line + 2 && widthOf(ctx, big ? "figure" : "size", size) <= right - left - inset) label(big ? "figure" : "size", size, left + inset, base + line, right - left - inset);
   }
-  ctx.globalAlpha = 1;
   ctx.textAlign = "left";
 }

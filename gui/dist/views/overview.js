@@ -75,7 +75,11 @@ export default {
       this.checkAccess(s.payload);
     }
     this.live = null;
-    if (s.payload) ui.fill(this.host, this.results(s, Date.now() - this.scannedAt < 300)); // the access check redraws at once; let the bar still fill
+    if (s.payload) {
+      const page = this.results(s, Date.now() - this.scannedAt < 300); // the access check redraws at once; let the bar still fill
+      ui.fill(this.host, page);
+      setTimeout(() => page.classList.remove("is-fresh"), 700); // the bar must show even where animations do not run
+    }
     else if (s.scanning) ui.fill(this.host, this.scanning(s));
     else if (s.scanError) ui.fill(this.host, this.failed(s));
     else ui.fill(this.host, this.welcome(s));
@@ -157,26 +161,16 @@ export default {
 
   // ---- results ----------------------------------------------------------
 
-  /** Findings the main button would clean: safe tier, allowed, not protected, never counted twice. */
-  safeFindings() {
-    const { store, selection, tree } = this.ctx;
-    const open = store.state.findings.filter((f) => f.tier === "low" && f.can_clean !== false && !f.excluded && selection.canSelect(f.node_id));
-    const ids = new Set(open.map((f) => f.node_id));
-    return open.filter((f) => !tree.ancestry(f.node_id).some((id) => id !== f.node_id && ids.has(id)));
-  },
-
   results(s, fresh) {
-    const { ui, groups, format } = this.ctx;
+    const { ui, groups, format, selection } = this.ctx;
     const { h } = ui;
     const { payload } = s;
     const stats = payload.stats || {};
-    const safe = this.safeFindings();
+    const { findings: safe, bytes: safeBytes } = selection.safe();
     const summary = groups.summarizeGroups(s.findings);
     const parts = volumeParts({
-      capacity: stats.volume_capacity, free: stats.volume_free, scanned: payload.nodes?.[0]?.s ?? stats.bytes, safe: sum(safe, (f) => f.reclaimable_size),
+      capacity: stats.volume_capacity, free: stats.volume_free, scanned: payload.nodes?.[0]?.s ?? stats.bytes, safe: safeBytes,
     });
-    // Never promise more than the disk holds, even if the counters disagree.
-    const safeBytes = parts.total ? parts.safe : sum(safe, (f) => f.reclaimable_size);
     const time = new Date(this.scannedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
     const subtitle = s.scanning
       ? `Scanning ${this.placeName(s)}. These are your last results.`
@@ -193,8 +187,14 @@ export default {
   },
 
   hero(s, safe, bytes, summary) {
-    const { ui, format, human, navigate } = this.ctx;
+    const { ui, format, human, navigate, scan } = this.ctx;
     const { h } = ui;
+    if (s.cleaned) {
+      return h("section", { class: "overview-hero" }, h("div", { class: "overview-hero-text" },
+        h("h2", { class: "overview-clear" }, s.scanning ? "Checking what is left" : "Scan again to see what is left"),
+        h("p", null, "You cleaned some of this, so the last results are out of date.")),
+      h("div", { class: "overview-hero-actions" }, ui.button({ label: "Rescan", variant: "primary", size: "lg", disabled: s.scanning, onClick: () => scan.rescan() })));
+    }
     const later = Math.max(0, summary.total - bytes);
     const biggest = ["apps", "developer", "system"].sort((a, b) => summary[b].bytes - summary[a].bytes)[0];
     if (!bytes) {
@@ -343,7 +343,7 @@ export default {
   // ---- groups -----------------------------------------------------------
 
   cards(s, summary) {
-    const { ui, groups, human, format, icon, navigate } = this.ctx;
+    const { ui, groups, human, format, icon, navigate, selection } = this.ctx;
     const { h } = ui;
     const { payload } = s;
     const analysis = payload.analysis || {};
@@ -356,9 +356,10 @@ export default {
     const found = ["apps", "developer", "system"].map((id) => {
       const group = summary[id];
       const only = !group.bytes && group.reviewOnlyBytes > 0;
-      const note = !group.count ? "Nothing found" : only ? "View only, outside your home folder"
+      const outside = only && group.findings.every((f) => selection.resolve(f.node_id).reason === "outside");
+      const note = !group.count ? "Nothing found" : only ? (outside ? "View only, outside your home folder" : "View only")
         : `${format.plural(group.count, "item")}${group.safeBytes >= group.bytes ? ", all safe" : group.safeBytes ? `, ${human(group.safeBytes)} safe` : ", needs a look"}`;
-      const bar = ui.capacityBar({ height: 5, total: group.bytes, label: "Split by risk", segments: ["low", "medium", "high"].map((tier) => ({ tone: tier, value: group.tiers[tier], label: `${groups.TIERS[tier].label}: ${human(group.tiers[tier])}` })) });
+      const bar = ui.capacityBar({ height: 5, total: group.bytes, label: "Split by risk", segments: ["low", "medium", "high"].map((tier) => ({ tone: tier, value: group.tiers[tier], label: `${groups.tierInfo(tier, group.findings.filter((f) => f.tier === tier).map((f) => f.regen)).label}: ${human(group.tiers[tier])}` })) });
       return card({ id, title: groups.GROUPS[id].title, size: !group.count ? "None" : human(only ? group.reviewOnlyBytes : group.bytes), note, bar });
     });
 

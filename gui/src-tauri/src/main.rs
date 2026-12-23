@@ -664,7 +664,7 @@ fn insight_query(
 /// Generate a deterministic review plan from the current typed evidence. The
 /// optional query is recompiled here, so the webview cannot submit its own AST
 /// or add paths/actions.
-#[tauri::command]
+#[tauri::command(async)]
 fn cleanup_plan(app: tauri::AppHandle, input: CleanupPlanInput) -> Result<CleanupPlan, String> {
     let session = app
         .try_state::<Session>()
@@ -818,7 +818,7 @@ fn volume_stats(path: &std::path::Path) -> Option<(u64, u64)> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_targets(
     app: tauri::AppHandle,
     targets: Vec<TargetInput>,
@@ -861,7 +861,7 @@ fn delete_targets(
 /// Move one exact-duplicate member into a recoverable same-volume vault.
 /// Authorization comes exclusively from the newest completed All Files scan;
 /// the webview cannot supply peers, sizes, or a scan root of its own choosing.
-#[tauri::command]
+#[tauri::command(async)]
 fn quarantine_duplicate(
     app: tauri::AppHandle,
     input: QuarantineInput,
@@ -918,7 +918,7 @@ fn quarantine_duplicate(
 /// Move one evidence-bound exact duplicate through the operating system's
 /// native Trash API. If that API is unavailable, the caller may explicitly
 /// request the same-volume CacheReaper quarantine as a recoverable fallback.
-#[tauri::command]
+#[tauri::command(async)]
 fn trash_duplicate(
     app: tauri::AppHandle,
     input: QuarantineInput,
@@ -986,12 +986,12 @@ fn trash_duplicate(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn quarantine_history() -> Result<Vec<QuarantineRecord>, String> {
     list_quarantine()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn quarantine_restore(app: tauri::AppHandle, id: String) -> Result<QuarantineRecord, String> {
     let session = app
         .try_state::<Session>()
@@ -1002,7 +1002,7 @@ fn quarantine_restore(app: tauri::AppHandle, id: String) -> Result<QuarantineRec
     restore_quarantine(&id, &allowed, &reference_roots)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn quarantine_expire(
     app: tauri::AppHandle,
     id: String,
@@ -1424,22 +1424,22 @@ fn exclusion_remove_rule(
     Ok(config.clone())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_list() -> Result<Vec<Receipt>, String> {
     read_history().map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn action_history_list() -> Result<Vec<ActionHistoryEntry>, String> {
     action_history()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn snapshot_history() -> Result<Vec<ScanSnapshot>, String> {
     list_snapshots()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_detail(receipt_id: String) -> Result<Receipt, String> {
     read_history()
         .map_err(|error| error.to_string())?
@@ -1448,12 +1448,12 @@ fn history_detail(receipt_id: String) -> Result<Receipt, String> {
         .ok_or_else(|| "receipt not found".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_delete(receipt_id: String) -> Result<bool, String> {
     delete_receipt(&receipt_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn history_clear() -> Result<usize, String> {
     clear_history()
 }

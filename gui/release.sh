@@ -20,7 +20,8 @@
 # scanned snapshot.json into that same directory, so building straight after a
 # dev run ships a listing of whoever's home directory was scanned last, inside
 # the .dmg, to everyone who downloads it. That file is removed here rather than
-# in .gitignore, because gitignore does not stop the bundler from reading it.
+# in .gitignore, because gitignore does not stop the bundler from reading it, and
+# an app that has one embedded anyway is refused.
 #
 # This builds an app, not a release. It deliberately produces no signed update
 # payload and no latest.json: that needs the updater's private key, and asking
@@ -88,9 +89,22 @@ expected_team() {
   sed -nE 's/^Developer ID Application: .*\(([A-Z0-9]{10})\)$/\1/p' <<<"${APPLE_SIGNING_IDENTITY:-}"
 }
 
+# Removing gui/dist/snapshot.json before a build is not enough on its own: a
+# dev.sh run during the build writes it again, and may have taken it away by the
+# end. Tauri keeps the names of the embedded files readable, so ask the app.
+refuse_snapshot() {
+  local app="$1" what="$2" bin
+  bin="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")"
+  LC_ALL=C grep -qaF '/index.html' "$bin" || die "$what: cannot tell which files are embedded in it"
+  if LC_ALL=C grep -qaF '/snapshot.json' "$bin"; then
+    die "$what: a scanned file list (snapshot.json) is embedded in it; stop gui/dev.sh and build again"
+  fi
+}
+
 verify_app() {
   local app="$1" what="$2" bin archs arch info team
   [ -d "$app" ] || die "$what: no app at $app"
+  refuse_snapshot "$app" "$what"
 
   codesign --verify --deep --strict --verbose=2 "$app" || die "$what: signature does not verify"
 
@@ -310,6 +324,7 @@ build() {
   app="$out/macos/$APP_NAME"
   dmg="$(find "$out/dmg" -maxdepth 1 -name '*.dmg' | head -1)"
   [ -n "$dmg" ] || die "the build produced no .dmg"
+  refuse_snapshot "$app" "app"
 
   if [ "$signed" = yes ]; then
     notarize "$app"

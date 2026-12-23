@@ -9,6 +9,13 @@
 .notice-link { padding: 2px 0; border: 0; background: transparent; font-size: var(--text-xs); color: var(--ink-2); text-align: left; }
 .notice-link:hover { color: var(--ink); text-decoration: underline; }
 .notice-card-dismiss { display: flex; justify-content: space-between; margin-top: 7px; }
+@media (max-height: 740px) {
+  .sidebar .notice-card { position: relative; padding: 8px 12px; }
+  .sidebar .notice-card p { display: none; }
+  .sidebar .notice-card-actions { margin-top: 6px; }
+  .sidebar .notice-card-dismiss { margin-top: 3px; }
+  .sidebar .notice-card > .notice-link { position: absolute; right: 12px; bottom: 11px; }
+}
 .update-progress { margin-top: 9px; }
 .sheet .update-progress { margin-top: 18px; }
 .update-notes { line-height: 1.5; overflow-wrap: anywhere; }

@@ -3,9 +3,8 @@
 // The list is flat for the virtual list: a row per rule, and when a rule is
 // open, a row that says how to get it back followed by a row per folder.
 import { excludeRule } from "../core/context.js";
-import { howBack } from "../flows/clean.js";
+import { howBack } from "../core/groups.js";
 import { filterSortFindings } from "../findings.js";
-import { referenceRootFor } from "../profiles.js";
 
 const TIERS = ["low", "medium", "high"];
 const TIER_RANK = { low: 0, medium: 1, high: 2 };
@@ -114,23 +113,19 @@ const createView = (id) => ({
     this.count = h("span", { class: "cleanup-count" });
     this.meter = h("div", { class: "cleanup-meter" });
     this.summary = h("section", { class: "cleanup-summary", "aria-label": "Summary" }, h("div", { class: "cleanup-figure" }, this.total, this.count), this.meter);
-    this.tierControl = ui.segmented({
-      label: "Risk", value: this.tier,
-      options: [{ value: "all", label: "All" }, ...TIERS.map((tier) => ({ value: tier, label: this.ctx.groups.TIERS[tier].label, tip: this.ctx.groups.TIERS[tier].hint }))],
-      onChange: (value) => { this.tier = value; this.rebuild(); },
-    });
+    this.tierControl = null; // made by gather(), which knows what each tier holds
     this.safeButton = ui.button({ label: "Select all safe", onClick: () => this.toggleSafe() });
     this.sortControl = ui.select({ label: "Sort", options: SORTS, value: this.sort, onChange: (value) => { this.sort = value; this.rebuild(); } });
-    this.controls = h("div", { class: "cleanup-controls" }, this.tierControl, h("div", { class: "cleanup-controls-end" }, this.safeButton, this.sortControl));
+    this.controls = h("div", { class: "cleanup-controls" }, h("div", { class: "cleanup-controls-end" }, this.safeButton, this.sortControl));
     this.list = ui.virtualList({
-      items: [], label: this.info.title,
+      items: [], label: this.info.title, role: "tree",
       key: (row) => row.key,
       rowHeight: (row) => (row.type === "detail" ? this.detailHeight(row.group) : HEIGHT[row.type]),
       render: (row) => this[`${row.type}Row`](row),
       patch: (el, row) => el.sync?.(row),
-      focusable: (row) => row.type === "group" || row.type === "item",
-      onActivate: (row) => (row.type === "group" ? this.toggleOpen(row.group) : this.toggleItem(row.finding)),
-      onToggle: (row) => (row.type === "group" ? this.toggleGroup(row.group) : this.toggleItem(row.finding)),
+      focusable: (row) => row.type === "group" || row.type === "item" || (row.type === "detail" && row.group.findings.length === 1),
+      onActivate: (row) => (row.type === "group" ? this.toggleOpen(row.group) : row.type === "item" ? this.toggleItem(row.finding) : this.ctx.reveal(row.group.findings[0].path)),
+      onToggle: (row) => (row.type === "item" ? this.toggleItem(row.finding) : this.toggleGroup(row.group)),
     });
     this.list.el.addEventListener("keydown", (event) => this.arrow(event));
     // Off-screen copy used to learn how tall a wrapped note will be.
@@ -161,8 +156,8 @@ const createView = (id) => ({
     this.findings = mine.findings;
     this.blocked = new Map();
     for (const finding of mine.findings) {
-      const reason = this.blockReason(finding);
-      if (reason || !selection.canSelect(finding.node_id)) this.blocked.set(finding.node_id, reason || selection.blockedReason(finding.node_id));
+      const reason = selection.blockedReason(finding.node_id);
+      if (reason) this.blocked.set(finding.node_id, reason);
     }
     const tiers = { low: 0, medium: 0, high: 0 };
     let bytes = 0;
@@ -176,12 +171,14 @@ const createView = (id) => ({
       count += 1;
       tiers[TIERS.includes(finding.tier) ? finding.tier : "high"] += size;
     }
+    const info = Object.fromEntries(TIERS.map((tier) => [tier, groups.tierInfo(tier, mine.findings.filter((finding) => finding.tier === tier).map((finding) => finding.regen))]));
+    this.syncTiers(info);
     this.total.textContent = human(bytes);
     this.count.textContent = `in ${format.plural(count, "item")}`;
     ui.fill(this.meter,
-      ui.capacityBar({ height: 10, total: bytes, label: `${human(tiers.low)} safe, ${human(tiers.medium)} to reinstall, ${human(tiers.high)} to review`, segments: TIERS.map((tier) => ({ value: tiers[tier], tone: tier, label: `${groups.TIERS[tier].label}: ${human(tiers[tier])}` })) }),
+      ui.capacityBar({ height: 10, total: bytes, label: TIERS.map((tier) => `${info[tier].label} ${human(tiers[tier])}`).join(", "), segments: TIERS.map((tier) => ({ value: tiers[tier], tone: tier, label: `${info[tier].label}: ${human(tiers[tier])}` })) }),
       ui.h("div", { class: "cleanup-legend" },
-        TIERS.filter((tier) => tiers[tier] > 0).map((tier) => ui.legend(tier, groups.TIERS[tier].label, human(tiers[tier]))),
+        TIERS.filter((tier) => tiers[tier] > 0).map((tier) => ui.legend(tier, info[tier].label, human(tiers[tier]))),
         viewOnly > 0 && ui.legend("free", "View only", human(viewOnly)),
         unreadable > 0 && ui.button({
           label: `${format.plural(unreadable, "folder")} not read`, icon: "info", variant: "plain", size: "sm", class: "cleanup-unread",
@@ -191,14 +188,19 @@ const createView = (id) => ({
     this.controls.hidden = !mine.count;
   },
 
-  blockReason(finding) {
-    const { store } = this.ctx;
-    const reference = referenceRootFor(finding.path, store.state.config?.reference_roots);
-    if (reference) return `Protected by reference folder ${reference}`;
-    if (finding.can_clean !== false) return "";
-    const home = store.state.homePath;
-    const inside = home && (finding.path === home || finding.path.startsWith(`${home}/`) || finding.path.startsWith(`${home}\\`));
-    return inside ? "CacheReaper will not remove this one. View only." : "Outside your home folder. View only.";
+  /** The risk filter. Made again only when a tier's wording changes, so focus stays put. */
+  syncTiers(info) {
+    const wording = TIERS.map((tier) => info[tier].label).join();
+    if (this.tierControl && this.tierWording === wording) return;
+    this.tierWording = wording;
+    const next = this.ctx.ui.segmented({
+      label: "Risk", value: this.tier,
+      options: [{ value: "all", label: "All" }, ...TIERS.map((tier) => ({ value: tier, label: info[tier].label, tip: info[tier].hint }))],
+      onChange: (value) => { this.tier = value; this.rebuild(); },
+    });
+    if (this.tierControl) this.tierControl.replaceWith(next);
+    else this.controls.prepend(next);
+    this.tierControl = next;
   },
 
   /** Apply search, filter and sort, then hand the rows to the list. */
@@ -234,11 +236,12 @@ const createView = (id) => ({
       return made.sort(by);
     };
     const rows = [];
-    const add = (group) => {
-      rows.push({ type: "group", key: `g:${group.key}`, group });
+    const add = (group, at, peers) => {
+      rows.push({ type: "group", key: `g:${group.key}`, group, at: [at + 1, peers.length] });
       if (!this.isOpen(group)) return;
-      rows.push({ type: "detail", key: `d:${group.key}`, group });
-      for (const finding of group.findings) rows.push({ type: "item", key: finding.node_id, finding, group });
+      rows.push({ type: "detail", key: `d:${group.key} ${group.findings.length === 1}`, group });
+      // One item is already on the row above, path and size included.
+      if (group.findings.length > 1) group.findings.forEach((finding, i) => rows.push({ type: "item", key: finding.node_id, finding, group, at: [i + 1, group.findings.length] }));
     };
     make(found.filter((finding) => !this.blocked.has(finding.node_id)), "").forEach(add);
     const viewOnly = make(found.filter((finding) => this.blocked.has(finding.node_id)), ":view");
@@ -286,7 +289,7 @@ const createView = (id) => ({
    */
   preselect() {
     const { selection, store } = this.ctx;
-    if (this.offered || !store.state.payload || store.state.scanning || !this.list) return;
+    if (this.offered || !store.state.payload || store.state.scanning || store.state.cleaned || !this.list) return;
     this.offered = true;
     const cleared = !selection.size && preselected.size && preselected.payload === store.state.payload;
     if (cleared) return; // they said no in another section
@@ -375,10 +378,10 @@ const createView = (id) => ({
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
     const el = event.target.closest(".vrow");
     const row = el && this.rows[Number(el.dataset.index)];
-    if (!row || (row.type !== "group" && row.type !== "item")) return;
+    if (!row || row.type === "heading") return;
     const wantOpen = event.key === "ArrowRight";
     if (row.type === "group" && this.isOpen(row.group) !== wantOpen) this.toggleOpen(row.group);
-    else if (row.type === "item" && !wantOpen) {
+    else if (row.type !== "group" && !wantOpen) {
       const at = this.rows.findIndex((other) => other.type === "group" && other.group.key === row.group.key);
       this.list.scrollToIndex(at);
       this.list.el.querySelector(`.vrow[data-index="${at}"]`)?.focus({ preventScroll: true });
@@ -389,8 +392,18 @@ const createView = (id) => ({
 
   // ---- rows ---------------------------------------------------------------
 
+  /** What a screen reader says for a row: name, place in the tree, chosen or not. */
+  describeRow(el, { label, level, at, state, open }) {
+    el.setAttribute("aria-label", label);
+    el.setAttribute("aria-level", String(level));
+    el.setAttribute("aria-posinset", String(at[0]));
+    el.setAttribute("aria-setsize", String(at[1]));
+    el.setAttribute("aria-checked", state === "some" ? "mixed" : String(state !== "none"));
+    if (open !== undefined) el.setAttribute("aria-expanded", String(open));
+  },
+
   groupRow(first) {
-    const { ui, icon, human, format } = this.ctx;
+    const { ui, icon, human, format, groups } = this.ctx;
     const { h } = ui;
     let { group } = first;
     const box = ui.checkbox({ label: `Select ${group.title}`, onChange: () => this.toggleGroup(group) });
@@ -398,7 +411,7 @@ const createView = (id) => ({
     const names = h("span");
     const count = h("span", { class: "tabular" });
     const size = h("span");
-    const badge = h("span", { class: "cleanup-badge" }, group.viewOnly ? ui.chip("View only", "eye") : ui.tierBadge(group.tier));
+    const badge = h("span", { class: "cleanup-badge" }, group.viewOnly ? ui.chip("View only", "eye") : ui.tierBadge(group.tier, group.regen));
     const chevron = h("button", { type: "button", class: "cleanup-chevron", tabindex: "-1", "aria-label": `Show what is in ${group.title}` }, icon("chevron-right", 14));
     const el = ui.listRow({
       class: "cleanup-group", leading: box, title, subtitle: names, meta: count, size,
@@ -408,55 +421,66 @@ const createView = (id) => ({
     el.sync = (row) => {
       group = row.group;
       names.textContent = group.names;
-      count.textContent = format.plural(group.findings.length, "item");
+      const age = group.findings.length === 1 ? this.ageText(group.findings[0]) : "";
+      count.textContent = age || format.plural(group.findings.length, "item");
       size.textContent = human(group.bytes);
       const open = this.isOpen(group);
       el.classList.toggle("is-open", open);
       chevron.setAttribute("aria-expanded", String(open));
       const blocked = group.viewOnly || (this.loose.length > 0 && group.ids.every((node) => this.checkOf(node) === "above"));
-      box.set({ ...ui.checkState(group.viewOnly ? "none" : this.stateOf(group.ids)), disabled: blocked });
+      const state = group.viewOnly ? "none" : this.stateOf(group.ids);
+      const tier = group.viewOnly ? "View only" : groups.tierInfo(group.tier, group.regen).label;
+      this.describeRow(el, { label: [group.title, count.textContent, size.textContent, tier].join(", "), level: 1, at: row.at, state, open });
+      box.set({ ...ui.checkState(state), disabled: blocked });
       ui.tooltip(box, group.viewOnly ? "View only" : blocked ? "Inside a folder you already selected" : "");
     };
     el.sync(first);
     return el;
   },
 
+  ageText(finding) {
+    const age = this.ctx.format.age(finding.mtime);
+    return !age ? "" : age === "today" ? "Changed today" : `${age} old`;
+  },
+
   detailNode(group) {
-    const { ui, icon } = this.ctx;
+    const { ui, icon, reveal, fileManager } = this.ctx;
     const { h } = ui;
     const back = howBack(group.regen, group.tier);
     return h("div", { class: "cleanup-detail" },
       h("p", null, icon("restore", 14), h("span", { class: "selectable" }, back.lead && h("b", null, back.lead), back.text)),
-      group.warning && h("p", { class: `cleanup-warning-${group.tier}` }, icon("warning", 14), h("span", { class: "selectable" }, group.warning.charAt(0).toUpperCase() + group.warning.slice(1))));
+      group.warning && h("p", { class: `cleanup-warning-${group.tier}` }, icon("warning", 14), h("span", { class: "selectable" }, group.warning.charAt(0).toUpperCase() + group.warning.slice(1))),
+      group.findings.length === 1 && ui.button({ label: `Show in ${fileManager()}`, icon: "reveal", size: "sm", class: "cleanup-show", onClick: () => reveal(group.findings[0].path) }));
   },
 
   detailRow(first) {
-    const el = this.ctx.ui.h("div", { class: "row cleanup-detail-row" }, this.detailNode(first.group));
+    const el = this.ctx.ui.h("div", { class: "row cleanup-detail-row", "aria-level": "2" }, this.detailNode(first.group));
     el.sync = () => {};
     return el;
   },
 
   detailHeight(group) {
-    const known = this.heights.get(group.ruleId);
+    const key = `${group.ruleId} ${group.findings.length === 1}`;
+    const known = this.heights.get(key);
     if (known) return known;
     if (!this.measure.clientWidth) return 40;
     const node = this.detailNode(group);
     this.measure.append(node);
     const height = Math.ceil(node.getBoundingClientRect().height) + 14;
     node.remove();
-    this.heights.set(group.ruleId, height);
+    this.heights.set(key, height);
     return height;
   },
 
   itemRow(first) {
-    const { ui, human, format, reveal, fileManager, contextMenu } = this.ctx;
+    const { ui, human, reveal, fileManager, contextMenu } = this.ctx;
     let { finding } = first;
     const name = this.itemName(finding);
     const box = ui.checkbox({ label: `Select ${name}`, onChange: () => this.toggleItem(finding) });
-    const age = format.age(finding.mtime);
+    const age = this.ageText(finding);
     const el = ui.listRow({
       class: "cleanup-item", leading: box, title: name, subtitle: ui.pathText(finding.path),
-      meta: age && ui.h("span", { dataset: { tip: "Time since anything inside last changed" } }, age === "today" ? "Changed today" : `${age} old`),
+      meta: age && ui.h("span", { dataset: { tip: "Time since anything inside last changed" } }, age),
       size: human(finding.reclaimable_size),
       trailing: ui.button({ icon: "reveal", variant: "plain", size: "sm", tip: `Show in ${fileManager()}`, class: "cleanup-reveal", onClick: (event) => { event.stopPropagation(); reveal(finding.path); } }),
       onClick: () => this.toggleItem(finding),
@@ -468,6 +492,7 @@ const createView = (id) => ({
       finding = row.finding;
       const why = this.blocked.get(finding.node_id);
       const state = why ? "none" : this.checkOf(finding.node_id);
+      this.describeRow(el, { label: [name, human(finding.reclaimable_size), age].filter(Boolean).join(", "), level: 2, at: row.at, state });
       box.set({ checked: state === "all" || state === "above", indeterminate: state === "some", disabled: Boolean(why) || state === "above" });
       ui.tooltip(box, why || (state === "above" ? "Inside a folder you already selected" : ""));
       el.classList.toggle("is-blocked", Boolean(why));
@@ -478,7 +503,7 @@ const createView = (id) => ({
 
   headingRow() {
     const { h } = this.ctx.ui;
-    return h("div", { class: "row cleanup-heading" }, h("div", null, h("h2", null, "View only"), h("p", null, "CacheReaper does not remove these. They are listed so you can see where the space went.")));
+    return h("div", { class: "row cleanup-heading", role: "none" }, h("div", null, h("h2", null, "View only"), h("p", null, "CacheReaper does not remove these. They are listed so you can see where the space went.")));
   },
 
   groupMenu(event, group) {

@@ -40,8 +40,8 @@ const RULES = {
   "turbo-cache": ["Turborepo cache", "turbo run build", "low"],
   pycache: ["Python bytecode", "recreated by Python", "low"],
   "go-modcache": ["go module cache", "go mod download", "medium"],
-  "docker-modules": ["Docker Desktop modules", "re-pull your images", "high", "Removes images, containers and volumes."],
-  trash: ["Trash contents", "n/a - this empties the Trash", "medium", "Files in the Trash cannot be recovered afterwards."],
+  "docker-modules": ["Docker Desktop modules", "reinstalled by Docker Desktop", "high", "only when Docker is not running"],
+  trash: ["Trash contents", "cannot be undone", "medium", "this is your Trash - check it before emptying"],
   "xdg-cache": ["XDG cache entries", "rebuilt on demand", "low"],
   "tmp-folders": ["per-user temp caches", "recreated by apps", "high", "Quit running apps first."],
   "system-cache": ["system-wide caches", "rebuilt by macOS", "high", "Needs an administrator."],
@@ -164,8 +164,9 @@ export function buildDemoPayload({ root = null, mode = "whole", scanId = "demo",
   for (const [name, size] of [["com.apple.Safari", 0.6], ["com.apple.mail", 0.9], ["com.apple.Photos", 0.4], ["ru.keepcoder.Telegram", 1.2], ["com.apple.podcasts", 2.2]]) {
     spread(add(dirs(containers, `${name}/Data/Library`), "Caches", { rule: "container-cache", days: between(0, 12) }), hashes(6), size * GB, 7);
   }
-  const docker = add(dirs(containers, "com.docker.docker/Data"), "vms", { rule: "docker-modules", days: 1 });
-  file(dirs(docker, "0/data"), "Docker.raw", 31.5 * GB, 1);
+  // No rule claims the virtual disk; docker-modules is a small folder in ~/.docker.
+  file(dirs(containers, "com.docker.docker/Data/vms/0/data"), "Docker.raw", 31.5 * GB, 1);
+  add(add(user, ".docker"), "modules", { rule: "docker-modules", own: 0.4 * GB, count: 38, days: 12 });
   spread(add(library, "Messages"), ["Attachments/2a", "Attachments/4f", "Attachments/9c", "Attachments/d1"], 11.2 * GB, 200);
   spread(add(library, "Mail"), ["V10/Inbox.mbox", "V10/Archive.mbox"], 3.9 * GB, 60);
   spread(add(library, "Photos"), ["Libraries"], 0.7 * GB, 20);

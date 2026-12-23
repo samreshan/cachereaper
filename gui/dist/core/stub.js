@@ -145,27 +145,41 @@ async function scan({ request }) {
   return current;
 }
 
-// A small reading of the query language, enough to design the results screen.
-function parseQuery(text) {
-  const clauses = [];
-  const units = { kb: 1024, mb: 1024 ** 2, gb: GB, tb: 1024 * GB };
-  const size = /(?:over|above|larger than|bigger than|>)\s*([\d.]+)\s*(kb|mb|gb|tb)/i.exec(text);
-  if (size) clauses.push({ field: "size", operator: "greater-than", value: { type: "bytes", value: Math.round(Number(size[1]) * units[size[2].toLowerCase()]) } });
-  const old = /(?:older than|over)\s*(\d+)\s*(day|month|year)/i.exec(text);
-  if (old) clauses.push({ field: "age-days", operator: "greater-than", value: { type: "days", value: Number(old[1]) * { day: 1, month: 30, year: 365 }[old[2].toLowerCase()] } });
-  const risk = /\b(low|medium|high)\b/i.exec(text);
-  if (risk) clauses.push({ field: "risk", operator: "equal", value: { type: "risk", value: risk[1].toLowerCase() } });
-  const kind = /\b(video|image|audio|archive|document)s?\b/i.exec(text);
-  if (kind) clauses.push({ field: "category", operator: "contains", value: { type: "text", value: kind[1].toLowerCase() } });
-  if (/\b(cache|caches)\b/i.test(text)) clauses.push({ field: "kind", operator: "equal", value: { type: "kind", value: "cache-artifact" } });
-  if (/\bduplicates?\b/i.test(text)) clauses.push({ field: "kind", operator: "equal", value: { type: "kind", value: "exact-duplicate" } });
-  if (!clauses.length) throw new Error("Try something like: videos over 1 GB, or caches older than 30 days");
-  return { schema: 1, clauses };
+// The same closed language as compile_filter in core/src/insights.rs; the planner
+// turns everyday words into it before they get here.
+const KINDS = {
+  cache: "cache-artifact", "cache artifact": "cache-artifact", "large file": "large-file", "old large file": "old-large-file", duplicate: "exact-duplicate", "exact duplicate": "exact-duplicate",
+  "similar media": "similar-media", "application data": "application-data", "app data": "application-data", leftover: "possible-leftover", "possible leftover": "possible-leftover",
+  project: "project-regeneration", "project regeneration": "project-regeneration", anomaly: "growth-anomaly", "growth anomaly": "growth-anomaly", forecast: "storage-forecast", "storage forecast": "storage-forecast",
+};
+const OPERATORS = { ">": "greater-than", ">=": "greater-than-or-equal", "<": "less-than", "<=": "less-than-or-equal" };
+const UNITS = { b: 1, kb: 1024, kib: 1024, mb: 1024 ** 2, mib: 1024 ** 2, gb: GB, gib: GB, tb: 1024 * GB, tib: 1024 * GB };
+
+function parseClause(text) {
+  const size = /^size (>=|<=|>|<) ([\d.]+)\s*([kmgt]?i?b)$/.exec(text);
+  if (size) return { field: "size", operator: OPERATORS[size[1]], value: { type: "bytes", value: Math.round(Number(size[2]) * UNITS[size[3]]) } };
+  const age = /^age (>=|<=|>|<) (\d+)\s*days?$/.exec(text);
+  if (age) return { field: "age-days", operator: OPERATORS[age[1]], value: { type: "days", value: Number(age[2]) } };
+  const [, field, value] = /^(category is|path contains|path is|risk is|kind is|recoverability is|provenance is) (.+)$/.exec(text) || [];
+  if (field === "category is") return { field: "category", operator: "equal", value: { type: "text", value } };
+  if (field?.startsWith("path")) return { field: "path", operator: "contains", value: { type: "text", value } };
+  if (field === "risk is" && /^(low|medium|high)$/.test(value)) return { field: "risk", operator: "equal", value: { type: "risk", value } };
+  if (field === "kind is" && KINDS[value]) return { field: "kind", operator: "equal", value: { type: "kind", value: KINDS[value] } };
+  if (field === "recoverability is") return { field: "recoverability", operator: "equal", value: { type: "recoverability", value: value === "trash" ? "platform-trash" : value.replace(" ", "-") } };
+  if (field === "provenance is") return { field: "provenance", operator: "equal", value: { type: "provenance", value: value.replace(" ", "-") } };
+  throw new Error(`unsupported filter clause: ${text}`);
 }
-function matches(insight, { field, value: { value } }) {
-  if (field === "size") return insight.estimated_reclaimable_bytes > value;
-  if (field === "age-days") return insight.modified_at !== null && insight.modified_at < Date.now() / 1000 - value * 86400;
-  if (field === "category") return String(insight.category || "").toLowerCase().includes(value);
+function parseQuery(text) {
+  const query = String(text || "").trim().toLowerCase();
+  if (!query) throw new Error("enter a filter");
+  return { schema: 1, clauses: query.split(" and ").map((part) => parseClause(part.trim())) };
+}
+function matches(insight, { field, operator, value: { value } }) {
+  const compare = (number) => ({ "greater-than": number > value, "greater-than-or-equal": number >= value, "less-than": number < value, "less-than-or-equal": number <= value }[operator]);
+  if (field === "size") return compare(insight.estimated_reclaimable_bytes);
+  if (field === "age-days") return insight.modified_at !== null && compare((Date.now() / 1000 - insight.modified_at) / 86400);
+  if (field === "category") return String(insight.category || "").toLowerCase() === value;
+  if (field === "path") return insight.paths.some((path) => path.toLowerCase().includes(value));
   return insight[field] === value;
 }
 function evidence(scanId) {

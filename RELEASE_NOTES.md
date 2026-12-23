@@ -9,12 +9,13 @@ everything else is one click away in the sidebar.
   and dark modes, or follow the system.
 - **One plain list for each kind of file.** App Caches, Developer Junk, System
   Junk, Large Files, Old Files, Duplicates and Leftovers. Every item you can
-  clean says how you get it back.
+  clean says how you get it back, or that you cannot.
 - **Perspective.** A full-window Disk Map with everything else hidden, so you see
   only your disk.
 - **One Scan button.** Scan your home folder, the entire disk, a folder you
-  choose or a saved profile. A normal scan reads sizes and dates, never file
-  contents. Finding duplicates does read contents, and says so first.
+  choose or a saved profile. A normal scan reads names, sizes and dates, and
+  a few small marker files, never the contents of your own files. Finding
+  duplicates does read contents, and says so first.
 - **Signed and notarized on macOS.** The app opens normally after download, with
   no Terminal command.
 - **Correct whole-disk totals.** An entire-disk scan no longer counts the data
@@ -28,7 +29,7 @@ The Planner, cleanup history, quarantine and snapshots are all still here.
   it is removed.
 - Large and old files can be shown in Finder, not deleted from the app.
 - An entire-disk scan only cleans inside your home folder. Anything outside it is
-  marked review only.
+  marked view only.
 
 ## Upgrading
 

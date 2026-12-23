@@ -96,10 +96,13 @@ ctx.shell = createShell({ navigate, onReview: () => ctx.flows.clean() });
 // change it missed, once, just before it is shown again.
 store.subscribe((change) => {
   if (change === "view") return;
+  const focused = active?.root.contains(document.activeElement);
   for (const entry of mounted.values()) {
     if (entry === active) guard(() => entry.view.update?.(change));
     else if (change !== "progress") entry.missed.add(change);
   }
+  // Redrawing can remove the control in use. Keep the keyboard in this section.
+  if (focused && document.activeElement === document.body) active.root.focus({ preventScroll: true });
 });
 
 const isTyping = (target) => target instanceof Element && target.matches("input:not([type=checkbox]), textarea, [contenteditable]");

@@ -1,6 +1,7 @@
 // Disk map tests. Run: node gui/tests/map.test.mjs
 import { Spring, project, reveal, viewport } from "../dist/core/map-camera.js";
 import { ageKey, contrast, inkOn, kinds, painter } from "../dist/core/map-color.js";
+import { paintMap } from "../dist/core/map-paint.js";
 import { blockAt, blockFor, blocksIn, cachesInside, cacheShares, canOpen, indexFiles, layoutMap, neighbour } from "../dist/core/map-layout.js";
 
 let failures = 0;
@@ -135,11 +136,24 @@ ok(canOpen(nodes, files, named(nodes, "Movies")) && !canOpen(nodes, files, named
   ok(kindOf.ofNode(named(nodes, "Movies")) === "video" && kindOf.ofNode(named(nodes, "notes")) === "developer", "kind comes from the folder");
   ok(kindOf.ofFile({ p: named(nodes, "notes"), n: "scan.pdf" }) === "documents", "a file's own type wins");
   ok(kindOf.ofNode(named(nodes, "one")) === "apps", "a cache is what its rule says");
+  ok(kindOf.ofFile({ p: named(nodes, "you"), n: "Docker.raw" }) !== "photos" && kindOf.ofFile({ p: named(nodes, "you"), n: "IMG_1.dng" }) === "photos", "a disk image is not a photo");
   ok(ageKey(1000, 1000 + 86400 * 5) === "age0" && ageKey(1000, 1000 + 86400 * 800) === "age4", "age buckets");
   const tierOf = (id) => { for (let i = id; i >= 0; i = nodes[i].p) if (nodes[i].t) return nodes[i].t; return null; };
   for (const dark of [false, true]) {
     for (const mode of ["safe", "kind", "age"]) {
       const paint = painter({ mode, dark, nodes, kindOf, tierOf, shares: cacheShares(nodes) });
+      // What is really drawn: every word, against the colour painted under it.
+      const faint = [];
+      let words = 0;
+      let under = "";
+      const ctx = {
+        globalAlpha: 1, fillStyle: "", beginPath() {}, moveTo() {}, arcTo() {}, closePath() {}, rect() {}, save() {}, restore() {}, clip() {}, fillRect() {},
+        measureText: (text) => ({ width: text.length * 6 }),
+        fill() { under = this.fillStyle; },
+        fillText(text) { words += 1; if (this.globalAlpha !== 1 || contrast(this.fillStyle, under) < 4.5) faint.push(text); },
+      };
+      paintMap(ctx, { layout, paint, text: (block) => ({ name: nodes[block.node].n, size: "1.0 GB" }) });
+      ok(words > 5 && !faint.length, `${dark ? "dark" : "light"} ${mode} names and sizes are drawn at 4.5 to 1 or better: ${faint}`);
       const names = mode === "safe" ? ["low", "medium", "high"] : mode === "age" ? ["age0", "age1", "age2", "age3", "age4"] : ["apps", "developer", "photos", "video", "audio", "documents", "archives", "system", "other"];
       for (const name of names) ok(contrast(paint.colors[name], inkOn(paint.colors[name])) >= 4.5, `${dark ? "dark" : "light"} ${name} label is readable`);
       for (const block of layout.blocks) ok(contrast(paint.fill(block), inkOn(paint.fill(block))) >= 4.5, `${dark ? "dark" : "light"} ${mode} ${block.type} label is readable`);

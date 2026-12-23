@@ -68,7 +68,7 @@ export const RULE_INFO = Object.freeze({
   "pub-cache": [D, "Dart and Flutter packages"],
   "nuget-packages": [D, "NuGet packages"],
   "rustup-toolchains": [D, "Rust toolchains"],
-  "docker-modules": [D, "Docker modules"],
+  "docker-modules": [D, "Docker Desktop modules"],
   "codex-runtimes": [D, "Codex runtimes"],
   "codex-packages": [D, "Codex packages"],
   "codex-worktree": [D, "Finished Codex worktrees"],
@@ -174,6 +174,44 @@ export const TIERS = Object.freeze({
   medium: { id: "medium", label: "Reinstall", hint: "You can get it back, but it takes a download or a build." },
   high: { id: "high", label: "Review", hint: "Check each one. Some of this may not come back." },
 });
+
+const NO_WAY_BACK = /^(cannot|can't|can not)\b/i;
+const NOT_NEEDED = /^n\/a\b[\s:-]*(.*)$/i;
+const sentence = (text) => { const value = String(text || "").trim(); return value ? value.charAt(0).toUpperCase() + value.slice(1) : ""; };
+
+/** True when the rule itself says the content does not come back. */
+export const isFinal = (regen, tier) => {
+  const text = String(regen || "").trim();
+  return NO_WAY_BACK.test(text) || (tier !== "low" && NOT_NEEDED.test(text));
+};
+
+/**
+ * One line on how to get something back, as { lead, text }. Rules write a
+ * command, a phrase, "cannot be ..." or "n/a", sometimes with a reason after it.
+ */
+export function howBack(regen, tier) {
+  const text = String(regen || "").trim();
+  if (!text) return { lead: "", text: "No steps are recorded for getting this back" };
+  const none = NOT_NEEDED.exec(text);
+  if (none) return { lead: "", text: sentence(none[1]) || (tier === "low" ? "Nothing needs it back" : "Cannot be brought back") };
+  if (NO_WAY_BACK.test(text)) return { lead: "", text: sentence(text) };
+  return { lead: "To get it back: ", text };
+}
+
+/**
+ * Label and hint for a tier, given the `regen` text of what it describes: one
+ * item, or a list. Medium normally means "you can reinstall it", which is not
+ * true of the Trash and a few others, so those say so. The tier stays the same.
+ */
+export function tierInfo(tier, regens = []) {
+  const info = TIERS[tier] || TIERS.high;
+  if (info.id !== "medium") return info;
+  const list = [].concat(regens);
+  const final = list.filter((regen) => isFinal(regen, "medium")).length;
+  if (!final) return info;
+  if (final === list.length) return { ...info, label: "Can't undo", hint: "This does not come back after cleaning." };
+  return { ...info, hint: "Some of this comes back with a download or a build. The rest, like the Trash, is gone for good." };
+}
 
 const APP_NAMES = {
   "com.google.chrome": "Google Chrome", google: "Google", "com.spotify.client": "Spotify",

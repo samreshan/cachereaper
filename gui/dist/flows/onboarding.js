@@ -196,7 +196,7 @@ export async function openOnboarding(ctx, { firstRun = false, review = false } =
     heading: { mark: h("img", { class: "onboarding-mark", src: "reaper.svg", alt: "", width: "64", height: "66" }), title: "Welcome to CacheReaper", text: "See what fills your disk, and clear what you do not need." },
     body: h("ul", { class: "onboarding-points" },
       point("map", "See where the space went", "Every folder on one map, sized by what it uses."),
-      point("shield", "Know what is safe", "Each item it finds says how you get it back.", h("div", { class: "onboarding-tiers" }, ["low", "medium", "high"].map(ui.tierBadge))),
+      point("shield", "Know what is safe", "Each item says how you get it back, or that you cannot.", h("div", { class: "onboarding-tiers" }, ["low", "medium", "high"].map(ui.tierBadge))),
       point("lock", "Stay in control", "Scanning only reads. Nothing is deleted until you confirm.")),
     actions: [ui.button({ label: "Not now", onClick: () => view.box.close() }), ui.button({ label: "Continue", variant: "primary", onClick: scope })],
   });

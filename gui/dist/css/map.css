@@ -1,9 +1,12 @@
 /* map: styles for this view only. Scope every rule under #view-map or a .map- prefix. */
 .map-page { overflow: hidden; }
-.map-frame { position: absolute; top: var(--toolbar-height); right: 8px; bottom: 8px; left: 0; }
+.map-frame { position: absolute; top: var(--toolbar-height); right: 8px; bottom: 4px; left: 0; }
 .map-stage {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 40px;
+  left: 0;
   overflow: hidden;
   border-radius: 12px;
   outline: none;
@@ -14,20 +17,12 @@
 .map-overlay { transition: opacity var(--fast) linear; }
 .map-overlay.is-moving { opacity: 0; transition: none; }
 
-/* ---- floating chrome ------------------------------------------------------ */
-.map-legend, .map-extras {
-  position: absolute;
-  bottom: 10px;
-  display: flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 5px;
-  border-radius: var(--r-pill);
-  transition: opacity var(--normal) var(--ease), transform var(--normal) var(--ease);
-}
-.map-legend { left: 10px; }
-.map-extras { right: 10px; padding: 0 4px; }
-.map-extras.is-raised { bottom: 50px; }
+/* ---- below the map ---------------------------------------------------------- */
+.map-foot { position: absolute; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: space-between; height: 32px; }
+.map-legend { display: flex; flex: 0 1 auto; min-width: 0; padding: 4px; overflow: hidden; }
+.map-extras { display: flex; flex: none; align-items: center; margin-left: 8px; }
+.map-foot.is-tight .map-key { padding: 0 6px 0 5px; }
+.map-foot.is-tight .map-extras .btn-label { display: none; }
 .map-extras .btn { border-radius: var(--r-pill); color: var(--ink); }
 .map-key {
   display: flex;
@@ -45,7 +40,7 @@
 .map-key:hover { background: var(--fill); }
 .map-key:active, .map-key[aria-pressed="true"] { background: var(--fill-press); }
 /* Make room for the selection bar. */
-:root[data-selecting] .map-legend, :root[data-selecting] .map-extras { transform: translateY(-64px); }
+:root[data-selecting] .map-page:not(.is-perspective) .map-frame { bottom: 78px; }
 
 /* ---- breadcrumbs ----------------------------------------------------------- */
 .map-leading { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; margin-left: -12px; padding-right: 8px; }
@@ -108,8 +103,8 @@
 /* ---- Perspective ------------------------------------------------------------ */
 .map-strip, .map-hud { visibility: hidden; opacity: 0; }
 .map-page.is-perspective .map-frame { top: 0; right: 0; bottom: 0; }
-.map-page.is-perspective .map-stage { border-radius: 0; }
-.map-page.is-perspective .map-legend, .map-page.is-perspective .map-extras { visibility: hidden; opacity: 0; }
+.map-page.is-perspective .map-stage { bottom: 0; border-radius: 0; }
+.map-page.is-perspective .map-foot { display: none; }
 .map-page.is-perspective .map-strip { visibility: visible; position: absolute; z-index: 1; top: 0; right: 0; left: 0; height: 8px; }
 .map-hud {
   position: absolute;

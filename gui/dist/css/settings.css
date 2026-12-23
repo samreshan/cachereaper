@@ -31,7 +31,7 @@
 .look-option:focus-visible .look-shot { box-shadow: 0 0 0 3px var(--surface), 0 0 0 6px var(--blue), 0 0 0 9px var(--focus); }
 .look-name { margin-top: 13px; padding: 2px 10px; border-radius: var(--r-pill); }
 .look-option[aria-checked="true"] .look-name { font-weight: 600; }
-.look-window { position: absolute; inset: 0; background: #e9e9ed; }
+.look-window { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: #e9e9ed; }
 .look-window i { position: absolute; border-radius: 3px; }
 .look-side { top: 7px; bottom: 7px; left: 7px; width: 40px; border-radius: 7px !important; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1); }
 .look-window i:nth-child(2) { top: 14px; left: 56px; width: 42px; height: 8px; background: #1d1d1f; }

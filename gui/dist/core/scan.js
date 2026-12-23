@@ -19,6 +19,7 @@ let activeScanId = null;
 let progressFrame = 0;
 let pendingProgress = null;
 let bound = null;
+let changed = null; // settles when the running changeFiles() is done
 let preflight = async () => true;
 
 function newId() {
@@ -80,6 +81,7 @@ export function applyPayload(payload, scope) {
     progress: null,
     scanError: null,
     stale: false,
+    cleaned: false,
   }, "scan");
 }
 
@@ -94,6 +96,30 @@ export const SCOPES = {
   profile: (profile) => ({ kind: "profile", root: null, path: profile.root, profileId: profile.id, name: profile.name }),
 };
 
+/** Why files cannot be cleaned or moved right now, or "" when they can. */
+export function busyReason() {
+  const { scanning, changing, updating } = store.state;
+  if (updating) return "An update is being installed. Try again after CacheReaper restarts.";
+  if (changing) return "Files are still being cleaned or moved. Try again when that is done.";
+  return scanning ? "Wait for the scan to finish, then try again." : "";
+}
+
+/** Run a command that removes or moves files. One at a time, never during a scan or an update. */
+export async function changeFiles(work) {
+  const reason = busyReason();
+  if (reason) throw new Error(reason);
+  store.state.changing = true;
+  const change = Promise.resolve().then(work).finally(() => { store.state.changing = false; });
+  changed = change.catch(() => {}); // the caller reports a failure
+  return change;
+}
+
+/** A scan that ran during a delete would list what is being removed, so it waits its turn. */
+async function waitForChanges() {
+  toast("The scan starts when your files have been cleaned or moved.");
+  while (store.state.changing) await changed;
+}
+
 /**
  * Scan something. Does nothing when a scan is already running.
  * @param {{scope?: object, mode?: "cache"|"whole"|"all", skipAccess?: boolean}} options
@@ -104,6 +130,7 @@ export async function startScan({ scope = store.state.scope, mode = store.state.
   if (store.state.scanning) return false;
   const chosen = normalizeMode(mode);
   if (!skipAccess && !(await preflight({ scope, mode: chosen }))) return false;
+  if (store.state.changing) await waitForChanges();
   if (store.state.scanning) return false;
 
   const hadResults = Boolean(store.state.payload);
@@ -190,5 +217,5 @@ export function setPreflight(fn) {
 }
 
 export const scan = {
-  start: startScan, rescan, cancel: cancelScan, chooseFolder, setPreflight, SCOPES, MODES: MODE_DETAILS, listen: bindEvents,
+  start: startScan, rescan, cancel: cancelScan, chooseFolder, setPreflight, SCOPES, MODES: MODE_DETAILS, listen: bindEvents, busyReason, changeFiles,
 };

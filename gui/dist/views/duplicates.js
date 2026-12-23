@@ -15,13 +15,17 @@ const ago = (mtime) => {
 const slashes = (path) => String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
 const inside = (path, root) => Boolean(root) && (path === root || path.startsWith(`${slashes(root)}/`));
 
-/** Same limits as allowed_roots() in purge.rs: home, or a scanned folder that is not the disk home is on. */
-function outsideReach(path, { homePath, rootPath }) {
-  const clean = slashes(path);
+/**
+ * The scan covered the disk home is on. validate_scan_root() in quarantine.rs
+ * then refuses to move any copy, even one in the home folder.
+ */
+function wholeDisk({ homePath, rootPath }) {
   const root = slashes(rootPath);
-  const wholeDisk = !root || (/^[A-Za-z]:$/.test(root) && inside(slashes(homePath), root)) || inside("/System/Volumes/Data", root);
-  return !(inside(clean, slashes(homePath)) || (!wholeDisk && inside(clean, root)));
+  return !root || (/^[A-Za-z]:$/.test(root) && inside(slashes(homePath), root)) || inside("/System/Volumes/Data", root);
 }
+
+/** Same limits as allowed_roots() in purge.rs: home, or the scanned folder. */
+const outsideReach = (path, s) => wholeDisk(s) || !(inside(slashes(path), slashes(s.homePath)) || inside(slashes(path), slashes(s.rootPath)));
 
 // Lower is more likely to be the original: not in a drop folder, not named like
 // a copy, then the oldest, then the shortest path.
@@ -48,8 +52,20 @@ export default {
     root.append(this.page);
     this.render();
   },
-  show() {},
-  hide() {},
+  /** With { path }, open the group that holds this copy and point at it. */
+  show({ path } = {}) {
+    const group = path && this.shown?.analysis?.duplicate_groups?.find((each) => each.files.some((file) => file.path === path));
+    if (!group) return;
+    this.tab = "exact";
+    this.open.set(group.hash, true);
+    this.target = path;
+    this.render();
+    const row = [...this.host.querySelectorAll(".duplicates-copy")].find((el) => el.dataset.path === path);
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.focus({ preventScroll: true });
+  },
+  hide() { this.target = null; },
   update(change) {
     if (change === "progress") this.tick();
     else if (change === "scan" || change === "config") this.render();
@@ -89,8 +105,10 @@ export default {
       this.shown = s.payload;
     }
     const { scrollTop } = this.root;
+    const focused = this.page.contains(document.activeElement);
     this.results(s);
     this.root.scrollTop = scrollTop;
+    if (focused && document.activeElement === document.body) this.root.focus({ preventScroll: true });
   },
 
   tick() {
@@ -145,7 +163,9 @@ export default {
       return [...warnings, ui.emptyState({ icon: "check-circle", title: "No duplicates", message: "No two files of 1 MB or more have the same contents." })];
     }
     const spent = this.spent === scan_id;
-    const status = spent && !s.scanning
+    const status = wholeDisk(s) && !s.scanning
+      ? ui.notice({ text: "An entire disk scan can only show copies. Scan your home folder to move them.", action: ui.button({ label: "Scan home folder", size: "sm", onClick: () => scan.start({ scope: scan.SCOPES.home(), mode: "all" }) }) })
+      : spent && !s.scanning
       ? ui.notice({ text: "The files changed, so they need to be compared again before you move another one.", action: ui.button({ label: "Compare again", size: "sm", onClick: () => scan.rescan() }) })
       : null;
     const { value, unit } = ctx.format.sizeParts(analysis.duplicate_reclaimable_bytes);
@@ -158,7 +178,7 @@ export default {
         ui.h("p", null, ui.h("strong", null, `used by ${plural(extra, "extra copy", "extra copies")}`),
           s.scanning
             ? ui.h("span", { class: "duplicates-wait", role: "status" }, ui.spinner(12), "Checking your files again. You can move another one when this finishes.")
-            : ui.h("span", null, "Keep one file from each group. Files in the Trash use space until you empty it. Quarantined files use space until they expire."))),
+            : ui.h("span", null, "Keep one file from each group. Files in the Trash use space until you empty it. Quarantined files use space until you delete them in History."))),
       ui.h("div", { class: "duplicates-groups" }, groups.map((group, i) => this.group(s, group, i === 0, s.scanning || spent))),
     ];
   },
@@ -187,7 +207,7 @@ export default {
       ui.fill(rows, visible.map((entry) => this.copyRow(group, entry, files, locked)),
         visible.length < files.length && ui.h("div", { class: "duplicates-more" }, ui.button({ label: `Show all ${count(files.length)} copies`, size: "sm", onClick: () => build(true) })));
     };
-    if (isOpen) build(false);
+    if (isOpen) build(files.findIndex((entry) => entry.file.path === this.target) >= FIRST_ROWS);
     return ui.card({ padded: false, class: "duplicates-card" }, ui.disclosure({
       open: isOpen,
       onToggle: (on) => { this.open.set(group.hash, on); if (on && !built) build(false); },
@@ -221,7 +241,7 @@ export default {
     if (moved) action = ui.chip(moved, "check");
     else if (busy) action = ui.h("span", { class: "duplicates-checking" }, ui.spinner(14), "Checking");
     else if (reference) action = this.tag("Protected", "lock", `In your reference folder ${reference}`);
-    else if (outside) action = this.tag("View only", "eye", "Outside your home folder. CacheReaper will not move it.");
+    else if (outside) action = this.tag("View only", "eye", wholeDisk(ctx.store.state) ? "Scan your home folder to move copies." : "Outside your home folder. CacheReaper will not move it.");
     else if (kept) action = this.tag("Keep", "check", "Suggested copy to keep. You can choose another one.");
     else {
       const disabled = locked || Boolean(this.busy);
@@ -230,7 +250,7 @@ export default {
         ui.button({ label: "Quarantine", size: "sm", variant: "plain", disabled, tip: "Set aside in CacheReaper. You can restore it from History.", ariaLabel: `Quarantine ${file.path}`, onClick: () => this.move("quarantine", group, file, files) }),
       ];
     }
-    return ui.h("div", { class: ["duplicates-copy", kept && !moved && "is-kept", moved && "is-moved"], oncontextmenu: menu },
+    return ui.h("div", { class: ["duplicates-copy", kept && !moved && "is-kept", moved && "is-moved", file.path === this.target && "is-target"], dataset: { path: file.path }, tabindex: "-1", oncontextmenu: menu },
       ui.h("div", { class: "row-text" },
         ui.h("div", { class: "duplicates-path" }, ui.pathText(file.path)),
         ui.h("div", { class: "row-subtitle" }, ago(file.mtime))),
@@ -252,7 +272,9 @@ export default {
     const { ui, store, scan } = ctx;
     const trash = action === "trash";
     const { payload } = store.state;
-    if (this.busy || store.state.scanning || this.spent === payload.scan_id) return;
+    if (this.busy || this.spent === payload.scan_id) return;
+    const wait = scan.busyReason();
+    if (wait) { ui.toast(wait); return; }
     const stays = files.find((entry) => entry.file.path !== file.path && !this.moved.has(entry.file.path)).file;
     const line = (label, path) => ui.h("div", null, ui.h("dt", null, label), ui.h("dd", null, path));
     const agreed = await ui.confirmDialog({
@@ -275,9 +297,9 @@ export default {
     let result;
     try {
       const input = { scan_id: payload.scan_id, hash: group.hash, path: file.path };
-      result = trash
-        ? await ctx.call("trash_duplicate", { input, fallbackToQuarantine: true })
-        : await ctx.call("quarantine_duplicate", { input });
+      result = await scan.changeFiles(() => (trash
+        ? ctx.call("trash_duplicate", { input, fallbackToQuarantine: true })
+        : ctx.call("quarantine_duplicate", { input })));
     } catch (error) {
       const message = errorText(error);
       console.error(error);

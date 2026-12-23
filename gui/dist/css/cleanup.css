@@ -35,6 +35,8 @@
 .cleanup-detail p { display: flex; }
 .cleanup-detail p + p { margin-top: 4px; }
 .cleanup-detail .icon { flex: none; margin: 1px 8px 0 0; }
+.cleanup-detail p + .cleanup-show { margin-top: 8px; }
+.cleanup-show .icon { margin: 0; }
 .cleanup-detail b { font-weight: 500; }
 .cleanup-detail span { min-width: 0; overflow-wrap: anywhere; }
 .cleanup-warning-medium { color: var(--medium-ink); }

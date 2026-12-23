@@ -51,6 +51,6 @@
 .clean-skipped-row > span:last-child { color: var(--ink-2); overflow-wrap: anywhere; }
 .clean-skipped-row .path { font-size: var(--text-md); }
 .clean-fade { animation: clean-in var(--normal) var(--ease); }
-@keyframes clean-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .clean-fade { animation-name: clean-fade; } }
-@keyframes clean-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes clean-in { from { transform: translateY(6px); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .clean-fade { animation: none; } }
+

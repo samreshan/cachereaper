@@ -39,7 +39,7 @@ ul { list-style: none; }
   .glass, .glass-thick, .sidebar { background: var(--glass-solid); }
 }
 
-#app { position: fixed; inset: 0; }
+#app { position: fixed; top: 0; right: 0; bottom: 0; left: 0; }
 .content { position: absolute; top: 0; right: 0; bottom: 0; left: var(--content-left); }
 
 /* ---- sidebar ----------------------------------------------------------- */
@@ -80,7 +80,7 @@ ul { list-style: none; }
 .nav-item:active { background: var(--fill-press); }
 .nav-item[aria-current="page"] { background: var(--fill-hover); font-weight: 600; }
 .nav-item[aria-current="page"] .icon { color: var(--blue); }
-.nav-item[aria-current="page"] .nav-size { font-weight: 500; }
+.nav-item[aria-current="page"] .nav-size { color: var(--ink); font-weight: 500; }
 
 .sidebar-bottom { flex: none; padding: 6px 10px 10px; }
 .volume { display: block; width: 100%; padding: 8px 10px 10px; margin-bottom: 2px; border: 0; border-radius: var(--r-control); background: transparent; text-align: left; }
@@ -88,6 +88,12 @@ ul { list-style: none; }
 .volume-line { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 7px; font-size: var(--text-xs); }
 .volume-line b { font-weight: 600; }
 .volume-line span { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+/* A short window: every section stays in view, even with a notice card. */
+@media (max-height: 740px) {
+  .sidebar-nav { padding-bottom: 4px; }
+  .nav-item { height: 28px; }
+  .nav-section { margin: 8px 0 2px; }
+}
 
 /* Stand-in window buttons, browser preview only. */
 .traffic { position: absolute; top: 19px; left: 22px; display: flex; pointer-events: none; }
@@ -120,8 +126,14 @@ ul { list-style: none; }
 :root[data-glass="liquid"] .content, :root[data-glass="vibrancy"] .content { background: var(--bg); }
 :root[data-glass="liquid"] .sidebar, :root[data-glass="vibrancy"] .sidebar { -webkit-backdrop-filter: none; backdrop-filter: none; }
 :root[data-glass="liquid"] .sidebar { background: transparent; box-shadow: var(--shadow-glass); }
+/* The native panel is always there, so whenever a sheet covers the window or the
+   sidebar is hidden the hole is painted shut. */
+:root[data-modal] #app::before, :root[data-immersive] #app::before { background: var(--glass-solid); }
 @media (prefers-reduced-transparency: reduce) {
   :root[data-glass="liquid"] .sidebar, :root[data-glass="vibrancy"] .sidebar { background: var(--glass-solid); }
+}
+@media (prefers-contrast: more) {
+  :root[data-glass="liquid"] .sidebar, :root[data-glass="vibrancy"] .sidebar { background: var(--glass-solid); box-shadow: 0 0 0 1px var(--glass-line); }
 }
 
 /* ---- toolbar ----------------------------------------------------------- */
@@ -142,7 +154,10 @@ ul { list-style: none; }
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0 12px -14px 0;
+  top: 0;
+  right: 12px;
+  bottom: -14px;
+  left: 0;
   pointer-events: none;
   opacity: 0;
   background: linear-gradient(to bottom, var(--bg) 0%, var(--bg) 70%, transparent 100%);
@@ -194,19 +209,21 @@ ul { list-style: none; }
 .scan-control .scan-progress { display: flex; align-items: center; padding: 0 4px 0 12px; }
 .scan-control .scan-progress .spinner { margin-right: 8px; }
 .scan-control .scan-stop { border-radius: 17px; padding: 0 13px 0 9px; color: var(--ink-2); }
-.stale-chip { height: 34px; }
+.scan-control button.is-stale { position: relative; }
+.scan-control button.is-stale::after { content: ""; position: absolute; top: 6px; left: 25px; width: 8px; height: 8px; border-radius: 50%; background: var(--medium); box-shadow: 0 0 0 2px var(--glass-solid); }
 
 /* ---- views -------------------------------------------------------------- */
-#views { position: absolute; inset: 0; }
-.view { position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+#views { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+.view { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .view:focus { outline: none; }
 .view.is-entering { animation: view-in var(--normal) var(--ease); }
-@keyframes view-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* Movement only: a view must be visible even in a window where animations do not advance. */
+@keyframes view-in { from { transform: translateY(6px); } to { transform: none; } }
 /* Standard page. .page-wide drops the reading width, .page-bleed fills the view. */
 .page { max-width: 1080px; margin: 0 auto; padding: 60px var(--page-inset) 104px; }
 .page-wide { max-width: none; }
-.page-bleed { position: absolute; inset: 0; max-width: none; padding: 0; }
-.view-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 60px 32px 40px; }
+.page-bleed { position: absolute; top: 0; right: 0; bottom: 0; left: 0; max-width: none; padding: 0; }
+.view-center { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; padding: 60px 32px 40px; }
 
 /* ---- immersive: only the view is left ------------------------------------ */
 :root[data-immersive] .content { left: 0; }

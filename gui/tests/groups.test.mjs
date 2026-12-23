@@ -1,7 +1,7 @@
 // Every cleanup rule must have a section and a readable title.
 import fs from "node:fs";
 import {
-  appNameFromPath, findingName, groupByRule, groupOf, GROUP_IDS, RULE_INFO, ruleTitle, summarizeGroups,
+  appNameFromPath, findingName, groupByRule, groupOf, GROUP_IDS, RULE_INFO, ruleTitle, summarizeGroups, tierInfo,
 } from "../dist/core/groups.js";
 import { human, signed, sizeParts, tildify } from "../dist/core/format.js";
 
@@ -33,6 +33,9 @@ ok(appNameFromPath("/Users/you/Library/Application Support/Google/Chrome/Default
 ok(appNameFromPath("C:\\Users\\you\\AppData\\Local\\Discord\\Cache") === "Discord", "app on Windows");
 ok(findingName({ rule_id: "node-modules", path: "/Users/you/Projects/harbor/node_modules" }) === "harbor", "project artifacts are named after the project");
 ok(findingName({ rule_id: "npm-cache", path: "/Users/you/.npm/_cacache" }) === "npm cache", "tool caches use the rule title");
+
+ok(tierInfo("medium", ["cannot be undone"]).label === "Can't undo" && tierInfo("medium", ["cannot be undone", "npm install"]).label === "Reinstall" && tierInfo("medium", ["npm install"]).label === "Reinstall", "only what never comes back is called Can't undo");
+ok(/gone for good/.test(tierInfo("medium", ["cannot be undone", "npm install"]).hint), "a mixed group explains itself");
 
 const findings = [
   { node_id: 1, rule_id: "npm-cache", tier: "low", reclaimable_size: 10, path: "/a" },

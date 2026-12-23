@@ -2,7 +2,7 @@
 // file names are hostile input.
 import { icon } from "./icons.js";
 import { tildify } from "./format.js";
-import { TIERS } from "./groups.js";
+import { tierInfo } from "./groups.js";
 import { store } from "./store.js";
 
 let serial = 0;
@@ -235,9 +235,9 @@ export function textField({ value = "", placeholder = "", label, type = "text", 
 // content
 // ---------------------------------------------------------------------------
 
-/** Risk badge: dot + word. Colour is never the only signal. */
-export function tierBadge(tier) {
-  const info = TIERS[tier] || TIERS.high;
+/** Risk badge: dot + word. Colour is never the only signal. `regen` is how the item comes back, or a list. */
+export function tierBadge(tier, regen) {
+  const info = tierInfo(tier, regen);
   return h("span", { class: ["tier", `tier-${info.id}`], dataset: { tip: info.hint } }, h("i", { "aria-hidden": "true" }), info.label);
 }
 
@@ -303,7 +303,8 @@ export const list = (...rows) => {
 /**
  * Column headings with sorting.
  * @param {{columns: {id: string, label: string, width?: string, align?: "end", sortable?: boolean}[], sort: string, direction: "asc"|"desc", onSort: (id, direction) => void}} o
- * Uses the CSS grid variable --columns; put the same value on your rows.
+ * Uses the CSS grid variable --columns; put the same value on your rows. Needs
+ * a role="table" around it and a virtualList with role "rowgroup".
  */
 export function tableHeader({ columns, sort, direction = "desc", onSort }) {
   let state = { sort, direction };
@@ -312,7 +313,8 @@ export function tableHeader({ columns, sort, direction = "desc", onSort }) {
     const on = state.sort === column.id;
     const cls = ["th", column.align === "end" && "th-end", on && "is-sorted"];
     const aria = on ? (state.direction === "asc" ? "ascending" : "descending") : null;
-    if (!column.sortable) return h("div", { class: cls, role: "columnheader" }, column.label);
+    // A column without a label is decoration, unless it says what it holds.
+    if (!column.sortable) return h("div", { class: cls, role: "columnheader", "aria-label": column.ariaLabel, "aria-hidden": column.label || column.ariaLabel ? null : "true" }, column.label);
     return h("div", { class: cls, role: "columnheader", "aria-sort": aria }, h("button", {
       type: "button",
       onclick: () => {
@@ -430,6 +432,16 @@ export function closeTop() {
 export const hasOverlay = () => stack.length > 0;
 export const hasModal = () => stack.some((entry) => entry.modal);
 
+// Fades start hidden. A window that is not drawing never advances them, so a
+// timer drops the transition and leaves the finished state.
+function settle(el, on) {
+  clearTimeout(el.settleTimer);
+  el.classList.remove("is-settled");
+  if (on) el.settleTimer = setTimeout(() => el.classList.add("is-settled"), 500);
+}
+// Tells the page to paint over the native glass behind the sidebar.
+const markModal = () => document.documentElement.toggleAttribute("data-modal", hasModal());
+
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])";
 
 function open(el, { modal = false, dismiss, restoreFocus = true, trap = modal }) {
@@ -439,26 +451,33 @@ function open(el, { modal = false, dismiss, restoreFocus = true, trap = modal })
   overlays().append(el);
   void el.offsetWidth; // start the transition from the closed state
   el.classList.add("is-open");
-  if (trap) {
-    el.addEventListener("keydown", (event) => {
-      if (event.key !== "Tab") return;
-      const nodes = [...el.querySelectorAll(FOCUSABLE)].filter((node) => node.offsetParent !== null);
-      if (!nodes.length) { event.preventDefault(); return; }
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !el.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    });
-  }
+  settle(el, true);
+  markModal();
+  // On the document, not the sheet: redrawing a sheet can drop the focus to the page behind it.
+  const keep = (event) => {
+    if (event.key !== "Tab" || stack[stack.length - 1] !== entry) return;
+    const nodes = [...el.querySelectorAll(FOCUSABLE)].filter((node) => node.offsetParent !== null);
+    if (!nodes.length) { event.preventDefault(); return; }
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    const at = document.activeElement;
+    if (event.shiftKey ? at === first || at === el || !el.contains(at) : at === last || !el.contains(at)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+  };
+  if (trap) document.addEventListener("keydown", keep, true);
   return function close() {
     if (entry.closed) return;
     entry.closed = true;
     stack.splice(stack.indexOf(entry), 1);
+    settle(el, false);
+    markModal();
     el.classList.remove("is-open");
     el.classList.add("is-closing");
     el.style.pointerEvents = "none";
-    if (restoreFocus && before && before.isConnected && (el.contains(document.activeElement) || document.activeElement === document.body)) {
-      before.focus({ preventScroll: true });
+    document.removeEventListener("keydown", keep, true);
+    if (restoreFocus && (el.contains(document.activeElement) || document.activeElement === document.body)) {
+      if (before && before.isConnected) before.focus({ preventScroll: true });
+      // What opened it can be gone or hidden by now. The section is the next best place.
+      if (document.activeElement !== before || before === document.body) document.querySelector(".view:not([hidden])")?.focus({ preventScroll: true });
     }
     setTimeout(() => el.remove(), reduced() ? 120 : 240);
   };
@@ -614,6 +633,7 @@ export function toast(message, { tone = "info", action, duration } = {}) {
   let timer = 0;
   function close() {
     clearTimeout(timer);
+    settle(el, false);
     el.classList.remove("is-open");
     setTimeout(() => el.remove(), 240);
   }
@@ -621,6 +641,7 @@ export function toast(message, { tone = "info", action, duration } = {}) {
   host.append(el);
   void el.offsetWidth;
   el.classList.add("is-open");
+  settle(el, true);
   const wait = duration || (tone === "error" || action ? 7000 : 3600);
   const arm = () => { timer = setTimeout(close, wait); };
   el.addEventListener("pointerenter", () => clearTimeout(timer));
@@ -764,6 +785,7 @@ export function floatingBar({ title = "", detail = "", actions, label = "Actions
     if (next.actions !== undefined) fill(buttons, next.actions);
   };
   el.setOpen = (on) => {
+    if (on !== el.classList.contains("is-open")) settle(el, on);
     el.classList.toggle("is-open", on);
     el.setAttribute("aria-hidden", String(!on));
     for (const node of el.querySelectorAll("button")) node.tabIndex = on ? 0 : -1;
@@ -775,6 +797,8 @@ export function floatingBar({ title = "", detail = "", actions, label = "Actions
 // ---------------------------------------------------------------------------
 // virtual list
 // ---------------------------------------------------------------------------
+
+const UNDER_TOOLBAR = 60; // the toolbar floats over the top of a scrolling view
 
 /**
  * Only the rows on screen exist. Scrolls with the nearest scrolling ancestor
@@ -790,13 +814,16 @@ export function floatingBar({ title = "", detail = "", actions, label = "Actions
  * @param {(item, index) => void} [o.onToggle]            Space on a focused row
  * @param {string} [o.label]
  * @param {(item) => boolean} [o.focusable]               false for section headings
+ * @param {"list"|"rowgroup"|"tree"} [o.role]  "rowgroup" goes in a table, below one header
+ *   row. In a "tree" the view sets each row's level, position and state.
  * @returns {{el, setItems(items), refresh(), scrollToIndex(i), destroy()}}
  */
-export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) => i, patch, onActivate, onToggle, label, focusable = () => true, overscan = 8 }) {
-  const el = h("div", { class: "vlist", role: "list", "aria-label": label });
+export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) => i, patch, onActivate, onToggle, label, focusable = () => true, overscan = 8, role = "list" }) {
+  const el = h("div", { class: "vlist", role, "aria-label": label });
+  const rowRole = { list: "listitem", rowgroup: "row", tree: "treeitem" }[role];
   let data = items;
   let offsets = [0];
-  let rows = new Map(); // key -> { node, item, index }
+  let rows = new Map(); // key -> { node, item, index, controls }
   let scroller = null;
   let frame = 0;
   let active = -1;
@@ -846,17 +873,34 @@ export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) =
     node.style.transform = `translateY(${offsets[index]}px)`;
     node.style.height = `${offsets[index + 1] - offsets[index]}px`;
     node.dataset.index = String(index);
-    node.setAttribute("aria-setsize", String(data.length));
-    node.setAttribute("aria-posinset", String(index + 1));
-    node.tabIndex = index === active || (active < 0 && index === firstFocusable()) ? 0 : -1;
+    if (role === "rowgroup") node.setAttribute("aria-rowindex", String(index + 2));
+    else if (role === "list") {
+      node.setAttribute("aria-setsize", String(data.length));
+      node.setAttribute("aria-posinset", String(index + 1));
+    }
   }
-  const firstFocusable = () => { for (let i = 0; i < Math.min(data.length, 20); i += 1) if (focusable(data[i])) return i; return -1; };
+  /** One row takes the Tab key, with its own controls. The arrow keys reach the others. */
+  function syncTabStops() {
+    const drawn = [...rows.values()];
+    let stop = drawn.find((entry) => entry.index === active);
+    if (!stop && scroller) {
+      // The last used row has scrolled away: take the first one on screen.
+      const top = scroller.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const able = drawn.filter((entry) => focusable(entry.item));
+      stop = able.find((entry) => offsets[entry.index] >= (top > 0 ? top + UNDER_TOOLBAR : 0)) || able[0];
+    }
+    for (const entry of drawn) {
+      entry.node.tabIndex = entry === stop ? 0 : -1;
+      for (const control of entry.controls) control.tabIndex = entry === stop ? 0 : -1;
+    }
+  }
   function make(item, index) {
     const node = render(item, index);
     node.classList.add("vrow");
-    if (!node.hasAttribute("role")) node.setAttribute("role", "listitem");
+    if (!node.hasAttribute("role")) node.setAttribute("role", rowRole);
     return node;
   }
+  const controlsOf = (node) => [...node.querySelectorAll("button, input")].filter((control) => control.getAttribute("tabindex") !== "-1");
   function layout(force) {
     if (!attach() || !scroller.clientHeight || !el.offsetParent) return;
     const top = scroller.getBoundingClientRect().top - el.getBoundingClientRect().top;
@@ -880,20 +924,24 @@ export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) =
             if (focused === entry.node) refocus = { fresh, path: controlIndex(entry.node) };
             entry.node.replaceWith(fresh);
             entry.node = fresh;
+            entry.controls = controlsOf(fresh);
           }
           entry.item = data[i];
         }
       } else {
-        entry = { node: make(data[i], i), item: data[i] };
+        const node = make(data[i], i);
+        entry = { node, item: data[i], controls: controlsOf(node) };
       }
       if (entry.node.parentNode !== el || entry.node.previousSibling !== previous) {
         el.insertBefore(entry.node, previous ? previous.nextSibling : el.firstChild);
       }
       previous = entry.node;
+      entry.index = i;
       position(entry.node, i);
       next.set(id, entry);
     }
     rows = next;
+    syncTabStops();
     if (refocus) {
       const target = refocus.path < 0 ? refocus.fresh : refocus.fresh.querySelectorAll("button, input")[refocus.path] || refocus.fresh;
       target.focus({ preventScroll: true });
@@ -904,8 +952,7 @@ export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) =
   function scrollToIndex(index) {
     if (!attach() || !data[index]) return;
     const base = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-    const inset = 60; // the toolbar floats over the top
-    const top = base + offsets[index] - inset;
+    const top = base + offsets[index] - UNDER_TOOLBAR;
     const bottom = base + offsets[index + 1] + 16;
     if (scroller.scrollTop > top) scroller.scrollTop = top;
     else if (scroller.scrollTop + scroller.clientHeight < bottom) scroller.scrollTop = bottom - scroller.clientHeight;
@@ -913,7 +960,9 @@ export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) =
   }
   el.addEventListener("focusin", (event) => {
     const row = event.target.closest(".vrow");
-    if (row) active = Number(row.dataset.index);
+    if (!row || active === Number(row.dataset.index)) return;
+    active = Number(row.dataset.index);
+    syncTabStops();
   });
   el.addEventListener("keydown", (event) => {
     const row = event.target.closest(".vrow");
@@ -936,6 +985,7 @@ export function virtualList({ items = [], rowHeight = 44, render, key = (_, i) =
 
   measure();
   requestAnimationFrame(() => layout(false));
+  setTimeout(() => layout(false), 100); // a window that is not drawing gets no frame
   return {
     el,
     setItems(next) { data = next; if (active >= data.length) active = -1; measure(); layout(true); },

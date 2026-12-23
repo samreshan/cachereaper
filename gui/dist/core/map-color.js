@@ -57,7 +57,7 @@ export function inkOn(fill) {
 const list = (text) => text.split(" ");
 const EXTENSIONS = new Map(Object.entries({
   video: list("mp4 mov mkv avi m4v webm mts m2ts mxf prores braw r3d"),
-  photos: list("jpg jpeg png heic heif gif tif tiff psd psb raw dng cr2 cr3 nef arw webp svg lrcat lrdata ai photoslibrary"),
+  photos: list("jpg jpeg png heic heif gif tif tiff psd psb dng cr2 cr3 nef arw webp svg lrcat lrdata ai photoslibrary"),
   audio: list("mp3 m4a wav aif aiff flac aac ogg logicx band caf"),
   documents: list("pdf doc docx pages key numbers ppt pptx xls xlsx txt md rtf epub csv mbox pst"),
   archives: list("zip tar gz tgz bz2 xz 7z rar iso dmg pkg xip zst"),

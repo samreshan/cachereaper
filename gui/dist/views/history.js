@@ -2,6 +2,7 @@
 // Everything here is read from records on this computer.
 import { signedBytes } from "../receipts.js";
 import { expiryPresentation } from "../quarantine.js";
+import { howBack } from "../core/groups.js";
 import { errorText } from "../core/ipc.js";
 
 const PAGE = 60;
@@ -64,6 +65,11 @@ export default {
       this.tab = params.tab;
       this.tabs.setValue(params.tab);
     }
+    this.wanted = params.receiptId || null; // opened once the list is in
+    if (this.wanted) {
+      this.tab = "activity";
+      this.tabs.setValue("activity");
+    }
     this.load();
   },
 
@@ -72,7 +78,7 @@ export default {
     if (change === "scan" && !this.ctx.store.state.scanning) this.load();
   },
 
-  hide() { this.observer?.disconnect(); },
+  hide() { this.observer?.disconnect(); this.wanted = null; },
 
   async load() {
     const run = (this.run += 1);
@@ -87,7 +93,10 @@ export default {
       const data = await work();
       if (run !== this.run) return;
       this.observer?.disconnect();
-      if (tab === "activity") this.drawActivity(data);
+      if (tab === "activity") {
+        this.drawActivity(data);
+        this.openWanted(data);
+      }
       else if (tab === "quarantine") this.drawQuarantine(data[0], data[1]);
       else this.drawStorage(data);
     } catch (error) {
@@ -95,6 +104,16 @@ export default {
       console.error(error);
       ui.fill(this.body, ui.errorState({ title: "Could not read the history", message: errorText(error), action: ui.button({ label: "Try again", onClick: () => this.load() }) }));
     }
+  },
+
+  /** Open the receipt another section asked for. */
+  openWanted(entries) {
+    const id = this.wanted;
+    if (!id) return;
+    this.wanted = null;
+    const entry = entries.find((each) => each.id === id);
+    if (entry) this.openEntry(entry);
+    else this.ctx.ui.toast("That receipt is no longer in the history.");
   },
 
   // ---- activity -----------------------------------------------------------
@@ -166,10 +185,10 @@ export default {
       try { receipt = await call("history_detail", { receiptId: entry.id }); } catch (error) { console.error(error); }
     }
     const items = receipt?.items?.length
-      ? receipt.items.map((item) => ({ path: item.path, state: item.status, size: item.estimated_bytes, reason: item.reason, regen: item.regen }))
+      ? receipt.items.map((item) => ({ path: item.path, state: item.status, size: item.estimated_bytes, reason: item.reason, regen: item.regen, tier: item.tier }))
       : (entry.items || []).map((item) => ({ path: item.path, state: item.state, size: item.logical_size, reason: item.detail, regen: "" }));
     const line = (item) => h("div", { class: "receipt-item", oncontextmenu: (event) => contextMenu(event, { path: item.path, isFolder: false }) },
-      h("div", null, ui.pathText(item.path), item.state === "skipped" ? h("small", null, `Skipped: ${item.reason || "no reason recorded"}`) : item.regen && !/^n\/a$/i.test(item.regen) && h("small", null, `To get it back: ${item.regen}`)),
+      h("div", null, ui.pathText(item.path), item.state === "skipped" ? h("small", null, `Skipped: ${item.reason || "no reason recorded"}`) : item.regen && h("small", null, howBack(item.regen, item.tier).lead, howBack(item.regen, item.tier).text)),
       h("b", null, human(item.size || 0)));
     const skipped = items.filter((item) => item.state === "skipped");
     const done = items.filter((item) => item.state !== "skipped");
@@ -280,10 +299,10 @@ export default {
   },
 
   async restore(record, button) {
-    const { ui, call, format } = this.ctx;
+    const { ui, call, format, scan } = this.ctx;
     button.setBusy(true, "Putting back");
     try {
-      await call("quarantine_restore", { id: record.id });
+      await scan.changeFiles(() => call("quarantine_restore", { id: record.id }));
       ui.toast(`${format.baseName(record.original_path)} is back in its folder`, { tone: "success", action: { label: "Show", onSelect: () => this.ctx.reveal(record.original_path) } });
       this.load();
     } catch (error) {
@@ -293,7 +312,7 @@ export default {
   },
 
   async expire(record, expiry) {
-    const { ui, call, human, format } = this.ctx;
+    const { ui, call, human, format, scan } = this.ctx;
     const ok = await ui.confirmDialog({
       title: `Delete ${format.baseName(record.original_path)} for good?`,
       message: `This frees ${human(record.logical_size || 0)} and cannot be undone. CacheReaper reads another copy first to make sure it still matches.`,
@@ -301,7 +320,7 @@ export default {
     });
     if (!ok) return;
     try {
-      await call("quarantine_expire", { id: record.id, confirmation: expiry.phrase });
+      await scan.changeFiles(() => call("quarantine_expire", { id: record.id, confirmation: expiry.phrase }));
       ui.toast(`Freed ${human(record.logical_size || 0)}`, { tone: "success" });
     } catch (error) {
       ui.alertDialog({ title: "The file was not deleted", message: errorText(error), detail: record.original_path });

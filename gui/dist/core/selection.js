@@ -2,27 +2,28 @@
 // marks can_clean:false can never be chosen.
 import { referenceRootFor } from "../profiles.js";
 import { store } from "./store.js";
-import { claimedAncestor, covers, nameOf, pathOf, ruleOf, sizeOf } from "./tree.js";
+import { claimedAncestor, nameOf, parentOf, pathOf, ruleOf, selectedAncestor, sizeOf } from "./tree.js";
+
+const slashes = (path) => String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+function insideHome(path) {
+  const home = slashes(store.state.homePath);
+  return !home || slashes(path) === home || slashes(path).startsWith(`${home}/`);
+}
 
 /**
  * Which node a click on `index` would select, or why it cannot be.
- * @returns {{ id: number|null, reason: null|"personal"|"outside"|"reference", root?: string }}
+ * @returns {{ id: number|null, reason: null|"personal"|"outside"|"guarded"|"reference", root?: string }}
  */
 export function resolve(index) {
-  const { scanMode, nodes, findingByNode, config } = store.state;
-  if (!nodes[index]) return { id: null, reason: "personal" };
-  let id = index;
-  // Whole and All show personal files as read-only. Only rule findings, or
-  // things inside one, can be chosen there.
-  if (scanMode !== "cache") {
-    const claimed = claimedAncestor(index);
-    if (claimed === null) return { id: null, reason: "personal" };
-    id = claimed;
-  }
-  const claimed = claimedAncestor(id);
-  if (claimed !== null && findingByNode.get(claimed)?.can_clean === false) return { id: null, reason: "outside" };
-  const root = referenceRootFor(pathOf(id), config?.reference_roots);
+  const { nodes, findingByNode, config } = store.state;
+  // Only rule findings, or things inside one, can be chosen, in every scan mode.
+  const id = nodes[index] ? claimedAncestor(index) : null;
+  if (id === null) return { id: null, reason: "personal" };
+  // The backend refuses reference folders too, so ask about them first.
+  const path = pathOf(id);
+  const root = referenceRootFor(path, config?.reference_roots);
   if (root) return { id: null, reason: "reference", root };
+  if (findingByNode.get(id)?.can_clean === false) return { id: null, reason: insideHome(path) ? "guarded" : "outside" };
   return { id, reason: null };
 }
 
@@ -30,22 +31,26 @@ export function resolve(index) {
 export function blockedReason(index) {
   const { reason, root } = resolve(index);
   if (reason === "personal") return "This is not a known cache, so it can only be viewed.";
-  if (reason === "outside") return "Outside your home folder. Review only.";
+  if (reason === "outside") return "Outside your home folder. View only.";
+  if (reason === "guarded") return "CacheReaper never removes this one. View only.";
   if (reason === "reference") return `Protected by reference folder ${root}`;
   return "";
 }
 
-// Keeps the set free of overlaps, so the total never counts a byte twice.
-function addSilently(index) {
-  const { id } = resolve(index);
-  if (id === null) return false;
+// Keeps the set free of overlaps, so the total never counts a byte twice. The
+// outermost folder always wins, so everything can go in first and whatever sits
+// inside another chosen folder come out after, one walk up the tree each.
+function addSilently(indices) {
   const { selected } = store.state;
-  for (const existing of [...selected]) {
-    if (covers(existing, id)) return false;
-    if (covers(id, existing)) selected.delete(existing);
+  let added = false;
+  for (const index of indices) {
+    const { id } = resolve(index);
+    if (id === null || selectedAncestor(id) !== null) continue;
+    selected.add(id);
+    added = true;
   }
-  selected.add(id);
-  return true;
+  if (added) for (const id of selected) if (id !== 0 && selectedAncestor(parentOf(id)) !== null) selected.delete(id);
+  return added;
 }
 
 export const selection = {
@@ -57,7 +62,7 @@ export const selection = {
   ids: () => [...store.state.selected],
 
   add(index) {
-    if (addSilently(index)) store.emit("selection");
+    if (addSilently([index])) store.emit("selection");
   },
   remove(index) {
     if (store.state.selected.delete(index)) store.emit("selection");
@@ -72,10 +77,8 @@ export const selection = {
   /** Add or remove many with a single update. */
   setMany(indices, on) {
     const { selected } = store.state;
-    for (const index of indices) {
-      if (on) addSilently(index);
-      else selected.delete(index);
-    }
+    if (on) addSilently(indices);
+    else for (const index of indices) selected.delete(index);
     store.emit("selection");
   },
   /** Replace the whole selection. */
@@ -97,6 +100,24 @@ export const selection = {
       else if (resolve(index).id !== null) total += 1;
     }
     return on === 0 ? "none" : on === total ? "all" : "some";
+  },
+  /**
+   * What can be cleaned safely: safe tier, allowed, not protected, never counted
+   * twice, and never more than the scan measured. The Overview and the sidebar share it.
+   */
+  safe() {
+    const { findings: all, payload, nodes, cleaned } = store.state;
+    if (cleaned) return { findings: [], bytes: 0 }; // some of it is gone, and only a scan knows what is left
+    const open = all.filter((f) => f.tier === "low" && !f.excluded && resolve(f.node_id).id === f.node_id);
+    const ids = new Set(open.map((f) => f.node_id));
+    const findings = open.filter((f) => {
+      for (let i = f.node_id; i > 0;) { i = parentOf(i); if (ids.has(i)) return false; }
+      return true;
+    });
+    const stats = payload?.stats || {};
+    const total = Number(stats.volume_capacity) || 0;
+    const limit = total ? Math.min(total - Math.min(total, Number(stats.volume_free) || 0), nodes[0]?.s ?? Infinity) : Infinity;
+    return { findings, bytes: Math.min(limit, findings.reduce((sum, f) => sum + (Number(f.reclaimable_size) || 0), 0)) };
   },
   /** { bytes, count, high, unclassified } */
   stats() {

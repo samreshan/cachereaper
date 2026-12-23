@@ -58,10 +58,10 @@ export default {
       "aria-description": "Arrow keys move between blocks. Return opens a folder, Delete goes back, Space selects a cache, F fills the window.",
     }, this.base, this.over);
 
-    this.legend = h("div", { class: "map-legend glass", role: "group", "aria-label": "Colours" });
-    this.wholeDisk = button({ label: "Map entire disk", icon: "disk", size: "sm", variant: "plain", onClick: () => this.scanDisk() });
+    this.legend = h("div", { class: "map-legend", role: "group", "aria-label": "Colours" });
+    this.wholeDisk = button({ label: "Map entire disk", icon: "disk", size: "sm", variant: "plain", tip: "Map entire disk", ariaLabel: "Map entire disk", onClick: () => this.scanDisk() });
     this.unread = button({ icon: "info", size: "sm", variant: "plain", tip: "Some folders could not be read", onClick: () => this.showUnread() });
-    this.extras = h("div", { class: "map-extras glass" }, this.wholeDisk, this.unread);
+    this.extras = h("div", { class: "map-extras" }, this.wholeDisk, this.unread);
 
     this.hudUp = button({ icon: "chevron-left", size: "sm", variant: "plain", tip: "Enclosing folder", onClick: () => this.up() });
     this.hudPath = h("span", { class: "map-hud-path", ...DRAG_REGION });
@@ -80,7 +80,8 @@ export default {
     this.tipNote = h("div", { class: "map-tip-note" });
     this.tip = h("div", { class: "map-tip", "aria-hidden": "true" }, h("div", { class: "map-tip-head" }, this.tipName, this.tipSize), this.tipPath, this.tipMeta, this.tipNote);
 
-    this.map = h("div", { class: "map-frame" }, this.stage, this.legend, this.extras);
+    this.foot = h("div", { class: "map-foot" }, this.legend, this.extras);
+    this.map = h("div", { class: "map-frame" }, this.stage, this.foot);
     this.message = h("div", { class: "view-center" });
     root.append(h("div", { class: "page-bleed map-page" }, this.map, this.strip, this.hud, this.message, this.tip, this.readout));
 
@@ -119,7 +120,7 @@ export default {
     this.toolbar();
     this.sync();
     this.resize();
-    if (params.node !== undefined && this.payload) this.showNode(Number(params.node));
+    if (this.payload && (params.node !== undefined || params.path)) this.showItem(params);
     if (params.perspective) this.perspective(true);
   },
 
@@ -293,9 +294,11 @@ export default {
     const { h } = ui;
     const layout = this.layout();
     const paint = this.painter();
+    const { findings } = this.ctx.store.state;
+    const tiers = Object.fromEntries(["low", "medium", "high"].map((tier) => [tier, groups.tierInfo(tier, findings.filter((f) => f.tier === tier).map((f) => f.regen))]));
     const present = new Set(layout.blocks.filter((b) => b.type !== "frame" && b.w * b.h > 700).map(paint.key));
-    ui.fill(this.legend, legendFor(this.mode, theme.isDark(), present, groups.TIERS).map(({ key, label, color }) => {
-      const el = h("button", { type: "button", class: "map-key", "aria-pressed": String(this.pinned?.key === key && this.pinned !== null), dataset: this.mode === "safe" && key ? { tip: groups.TIERS[key].hint } : {} },
+    ui.fill(this.legend, legendFor(this.mode, theme.isDark(), present, tiers).map(({ key, label, color }) => {
+      const el = h("button", { type: "button", class: "map-key", "aria-pressed": String(this.pinned?.key === key && this.pinned !== null), dataset: this.mode === "safe" && key ? { tip: tiers[key].hint } : {} },
         h("i", { style: { background: color }, "aria-hidden": "true" }), label);
       el.addEventListener("pointerenter", () => { this.spotlight = { key }; this.paintOver(); });
       el.addEventListener("pointerleave", () => { this.spotlight = null; this.paintOver(); });
@@ -309,9 +312,10 @@ export default {
     this.fitLegend();
   },
 
-  /** On a narrow map the corner buttons sit above the legend instead of on it. */
+  /** On a narrow map the button beside the legend is only its icon. */
   fitLegend() {
-    this.extras.classList.toggle("is-raised", this.legend.offsetLeft + this.legend.offsetWidth + 8 > this.extras.offsetLeft);
+    this.foot.classList.remove("is-tight");
+    this.foot.classList.toggle("is-tight", this.legend.scrollWidth > this.legend.clientWidth);
   },
 
   showUnread() {
@@ -395,11 +399,15 @@ export default {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
     }
+    const at = force ? null : this.cursor;
     this.hover = null;
     this.cursor = null;
     this.hideTip();
     if (!this.payload?.nodes.length) return;
     this.scene = this.picture(this.current);
+    // The selection bar makes the map shorter. The keyboard stays on the block it just chose.
+    if (at) this.cursor = this.scene.layout.blocks.find((b) => b.type === at.type && b.node === at.node && b.file?.n === at.file?.n) || null;
+    if (this.cursor) this.placeTip(this.cursor);
     this.blit();
     this.paintOver();
     this.buildLegend();
@@ -565,17 +573,55 @@ export default {
     this.go(from.pop(), { record: false });
   },
 
-  /** Open the folder around a node and point at it. Used by other sections. */
+  /** The deepest folder on this map that holds `path`, or null when it is outside the scan. */
+  locate(path) {
+    const { nodes, rootPath } = this.ctx.store.state;
+    const clean = (value) => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const root = clean(rootPath);
+    const full = clean(path);
+    if (full !== root && !full.startsWith(`${root}/`)) return null;
+    let at = 0;
+    for (const name of full.slice(root.length).split("/").filter(Boolean)) {
+      const next = (nodes[at].c || []).find((id) => nodes[id].n === name);
+      if (next === undefined) break;
+      at = next;
+    }
+    return at;
+  },
+
+  /** Point at what another section asked for: { node } a folder, { path } a file or folder. */
+  showItem({ node, path }) {
+    const { store: { state: { nodes } }, tree, ui, format } = this.ctx;
+    const at = node === undefined ? this.locate(path) : Number(node);
+    if (at === null || !nodes[at]) {
+      ui.toast("That is outside the scanned folder.");
+      return;
+    }
+    if (!path || tree.pathOf(at) === path || !canOpen(nodes, this.files, at)) { this.showNode(at); return; }
+    // A file: open its folder and mark its block, or the block that stands for small files.
+    this.go(at);
+    this.settle();
+    const name = format.baseName(path);
+    const own = this.layout().blocks.filter((block) => block.node === at);
+    this.mark(own.find((block) => block.type === "file" && block.file.n === name) || own.find((block) => block.type === "own") || own.find((block) => block.type === "rest"));
+  },
+
+  mark(block) {
+    this.stage.focus({ preventScroll: true });
+    this.cursor = null;
+    this.hideTip();
+    if (block) this.moveCursor(block);
+    else this.paintOver();
+  },
+
+  /** Open the folder around a node and point at it. */
   showNode(node) {
     const { store: { state: { nodes } }, tree } = this.ctx;
     if (!nodes[node]) return;
     const parent = node === 0 ? 0 : tree.parentOf(node);
     this.go(parent);
     this.settle();
-    this.stage.focus({ preventScroll: true });
-    this.cursor = this.layout().byNode.get(node) || null;
-    this.paintOver();
-    if (this.cursor) this.placeTip(this.cursor);
+    this.mark(this.layout().byNode.get(node));
   },
 
   /** Only the map: no sidebar, no toolbar. */
@@ -809,7 +855,7 @@ export default {
     const wanted = new Set();
     const mixed = new Set();
     for (const id of tree.collapseToFolders(leaves, layout.root, layout.drawnUnder)) {
-      const claimed = store.state.scanMode === "cache" ? id : tree.claimedAncestor(id);
+      const claimed = tree.claimedAncestor(id);
       if (claimed === null) mixed.add(id);
       else wanted.add(claimed);
     }
@@ -952,9 +998,10 @@ export default {
       const blocked = selection.blockedReason(claimed);
       const key = platform === "macos" ? "⌘" : "Ctrl";
       const regen = finding?.regen || nodes[claimed].g || "";
+      const back = groups.howBack(regen, nodes[claimed].t);
       ui.fill(this.tipNote,
-        ui.h("div", { class: "map-tip-rule" }, ui.tierBadge(nodes[claimed].t), ui.h("span", null, groups.ruleTitle(nodes[claimed].r, finding?.label || ""))),
-        regen && ui.h("div", null, `To get it back: ${regen}`),
+        ui.h("div", { class: "map-tip-rule" }, ui.tierBadge(nodes[claimed].t, regen), ui.h("span", null, groups.ruleTitle(nodes[claimed].r, finding?.label || ""))),
+        regen && ui.h("div", null, back.lead, back.text),
         ui.h("div", { class: "map-tip-hint" }, blocked || (block.type === "rest" ? "" : tree.selectedAncestor(claimed) !== null ? "Selected" : `${key}-click to select`)));
     } else {
       const share = block.type === "child" || block.type === "frame" ? this.shares.get(block.node) : null;
@@ -1012,7 +1059,7 @@ export default {
     const share = Math.round((block.value / Math.max(1, tree.sizeOf(this.current))) * 100);
     const tier = tree.inheritedTier(block.node);
     const parts = [this.textOf(block).name, block.type === "file" ? "file" : block.type === "rest" ? "" : "folder", human(block.value), `${share < 1 ? "under 1" : share} percent`];
-    if (tier && block.type !== "rest") parts.push(groups.TIERS[tier].label, this.isChosen(block) ? "selected" : selection.canSelect(block.node) ? "" : "review only");
+    if (tier && block.type !== "rest") parts.push(groups.tierInfo(tier, this.ctx.store.state.nodes[tree.claimedAncestor(block.node)]?.g || "").label, this.isChosen(block) ? "selected" : selection.canSelect(block.node) ? "" : "review only");
     this.say(parts.filter(Boolean).join(", "));
   },
 

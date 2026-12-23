@@ -25,12 +25,13 @@
   </head>
   <body>
     <div id="app">
+      <!-- In the order the Tab key should visit them. CSS places them. -->
+      <aside id="sidebar" class="sidebar"></aside>
       <main class="content">
-        <div id="views"></div>
         <header id="toolbar" class="toolbar" data-tauri-drag-region></header>
+        <div id="views"></div>
         <div id="selection-host"></div>
       </main>
-      <aside id="sidebar" class="sidebar"></aside>
     </div>
     <div id="overlays"></div>
     <div id="toasts"></div>
