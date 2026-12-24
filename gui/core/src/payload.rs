@@ -537,7 +537,8 @@ mod tests {
             )
         {
             assert_eq!(ids.len(), 1);
-            assert_eq!(path(&nodes, ids[0]), paths[0]);
+            // `path` writes "/", and Windows joins with "\\".
+            assert_eq!(path(&nodes, ids[0]), paths[0].replace('\\', "/"));
         }
     }
 

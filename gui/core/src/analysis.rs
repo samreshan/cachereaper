@@ -559,10 +559,14 @@ mod tests {
         let summary = analyze(&tree, ScanMode::All, &CancellationToken::new());
         assert_eq!(summary.duplicate_groups.len(), 1);
         assert_eq!(summary.duplicate_groups[0].files.len(), 2);
-        assert!(summary.duplicate_groups[0]
+        // Which of the two names is kept depends on the order the folder is
+        // read in. Listing both would promise space that deleting one cannot free.
+        let names = summary.duplicate_groups[0]
             .files
             .iter()
-            .all(|file| file.name != "photo-hardlink.jpg"));
+            .filter(|file| ["photo.jpg", "photo-hardlink.jpg"].contains(&file.name.as_str()))
+            .count();
+        assert_eq!(names, 1);
         std::fs::remove_dir_all(root).ok();
     }
 
