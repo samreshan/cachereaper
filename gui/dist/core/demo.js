@@ -35,6 +35,8 @@ const RULES = {
   "node-modules": ["installed npm packages", "npm install", "medium"],
   "next-build": ["Next.js build cache", "next build", "low"],
   "rust-target": ["Rust build output", "cargo build", "low"],
+  "hf-model-copy": ["Hugging Face downloads kept in a project", "downloaded again by the script that uses it", "medium", "a model can be withdrawn or need approval, so check that you can still get it"],
+  "python-packages-copy": ["Python packages installed into a folder", "pip install --target again with the same versions", "medium", "a package you built yourself looks the same, so check that none of them is yours"],
   venv: ["Python virtualenv", "python -m venv && pip install", "medium"],
   "dist-dir": ["dist output (git-ignored)", "run the build", "medium"],
   "turbo-cache": ["Turborepo cache", "turbo run build", "low"],
@@ -45,6 +47,12 @@ const RULES = {
   "xdg-cache": ["XDG cache entries", "rebuilt on demand", "low"],
   "tmp-folders": ["per-user temp caches", "recreated by apps", "high", "Quit running apps first."],
   "system-cache": ["system-wide caches", "rebuilt by macOS", "high", "Needs an administrator."],
+};
+
+// what the two kinds of download hold, and who uses them
+const DOWNLOADS = {
+  "hf-model-copy": [["example/voice-small"], "3 files in this project use it, such as train.py"],
+  "python-packages-copy": [["numpy==2.3.0", "onnxruntime==1.24.0", "pillow==12.0.0", "protobuf==7.1.0", "scipy==1.17.0", "tokenizers==0.23.0", "tqdm==4.70.0"], "1 file in this project uses it: run.sh"],
 };
 
 function randomizer(seed) {
@@ -199,6 +207,12 @@ export function buildDemoPayload({ root = null, mode = "whole", scanId = "demo",
 
   // ---- projects ---------------------------------------------------------
   const code = add(user, "Projects");
+  const lab = add(add(code, "voice-lab", { days: 3, own: 90 * KB, count: 9 }), "experiments", { days: 3 });
+  spread(add(lab, "run-14", { days: 3 }), ["checkpoints", "samples"], 3.4 * GB, 3);
+  spread(add(lab, "corpus", { days: 40 }), ["clean", "raw"], 1.9 * GB, 40);
+  spread(add(add(lab, "models"), "models--example--voice-small", { rule: "hf-model-copy", days: 12 }), ["blobs"], 1.2 * GB, 12);
+  spread(add(lab, "libs", { rule: "python-packages-copy", days: 12 }), ["numpy", "scipy", "onnxruntime"], 640 * MB, 12);
+  spread(add(lab, "downloads", { days: 60 }), ["sets"], 820 * MB, 60);
   for (const [name, kind, size] of PROJECTS) {
     const age = between(1, 260);
     const project = add(code, name, { days: age, own: between(20, 400) * KB, count: 14 });
@@ -325,8 +339,27 @@ export function buildDemoPayload({ root = null, mode = "whole", scanId = "demo",
     findings.push({
       node_id: id, rule_id: node.r, tier, label, regen, warning, source: "static", reclaimable_size: node.s, path,
       can_clean: !wholeDisk || path.startsWith(`${home}/`),
+      to_trash: node.r in DOWNLOADS, contents: DOWNLOADS[node.r]?.[0] || [], used_by: DOWNLOADS[node.r]?.[1] || "",
     });
   });
+  const CHECKED = "Looks like an unmodified download. Checked fully before cleaning";
+  const big = (path, label, reasons, parts = []) => {
+    const id = out.findIndex((_, at) => pathOf(oldId(at)) === path);
+    return id < 0 || !out[id].s ? null : { path, label, size: out[id].s, modified: out[id].m, reasons, parts: parts.filter(Boolean) };
+  };
+  const made = (path) => `Holds ${(out[out.findIndex((_, at) => pathOf(oldId(at)) === path)]?.s / GB || 0).toFixed(1)} GB of models, data or media with no record of where they came from`;
+  const labPath = `${home}/Projects/voice-lab/experiments`;
+  const bigFolders = [
+    big(labPath, "in-use", ["corpus: A program has a file in it open", "7 files in this project use it, such as README.md"], [
+      big(`${labPath}/run-14`, "made-here", [made(`${labPath}/run-14`), "2 files in this project use it, such as eval.py"]),
+      big(`${labPath}/corpus`, "in-use", ["A program has a file in it open"]),
+      big(`${labPath}/models`, "downloadable", [`models--example--voice-small: ${CHECKED}`], [
+        big(`${labPath}/models/models--example--voice-small`, "downloadable", [CHECKED, DOWNLOADS["hf-model-copy"][1]]),
+      ]),
+      big(`${labPath}/downloads`, "maybe-downloadable", ["README.md has a link to a file called speech-set.tar.gz"]),
+      big(`${labPath}/libs`, "downloadable", [CHECKED, DOWNLOADS["python-packages-copy"][1]]),
+    ]),
+  ].filter(Boolean);
   const reclaimable = findings.reduce((sum, finding) => sum + finding.reclaimable_size, 0);
 
   // ---- analysis ---------------------------------------------------------
@@ -468,7 +501,7 @@ export function buildDemoPayload({ root = null, mode = "whole", scanId = "demo",
     media,
     intelligence: { schema: 1, ownership, projects, forecast },
     offload: { compiled: false, configured_providers: [], per_request_consent_required: true, authority: "connector results cannot authorize local deletion" },
-    insights, growth: personal ? growth : null, snapshot_saved: true, change_monitoring: true,
+    insights, big_folders: mode === "cache" ? [] : bigFolders, growth: personal ? growth : null, snapshot_saved: true, change_monitoring: true,
     map_files: mapFiles, nodes: out,
   };
 }

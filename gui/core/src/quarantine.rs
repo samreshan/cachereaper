@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::guard::{is_within, matching_reference_root, path_is_protected};
+use crate::guard::{home, is_within, matching_reference_root, path_is_protected, why_chat_history};
 use crate::history::{audit_dir, now_millis};
 
 pub const QUARANTINE_SCHEMA: u32 = 1;
@@ -513,6 +513,10 @@ fn validate_personal_file(path: &Path, allowed_roots: &[PathBuf]) -> Result<(), 
     }
     if !allowed_roots.iter().any(|root| is_within(path, root)) {
         return Err("path is outside allowed roots".to_string());
+    }
+    let chat = why_chat_history(path, &home());
+    if !chat.is_empty() {
+        return Err(chat.to_string());
     }
     let metadata =
         std::fs::symlink_metadata(path).map_err(|_| "file is already gone".to_string())?;

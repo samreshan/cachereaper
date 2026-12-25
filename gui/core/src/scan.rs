@@ -963,6 +963,16 @@ fn propagate(nodes: &mut [Node]) {
     }
 }
 
+/// `fs::write` for a test that looks at sizes. Until a new file reaches the disk,
+/// macOS can say that deleting it frees nothing.
+#[cfg(test)]
+pub(crate) fn write_to_disk(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(data.as_ref())?;
+    file.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,9 +983,9 @@ mod tests {
         let root = dir.path().join("proj");
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::create_dir_all(root.join("c")).unwrap();
-        fs::write(root.join("top.bin"), vec![0u8; 8192]).unwrap();
-        fs::write(root.join("a/one.bin"), vec![0u8; 4096]).unwrap();
-        fs::write(root.join("a/b/two.bin"), vec![0u8; 4096]).unwrap();
+        crate::scan::write_to_disk(root.join("top.bin"), vec![0u8; 8192]).unwrap();
+        crate::scan::write_to_disk(root.join("a/one.bin"), vec![0u8; 4096]).unwrap();
+        crate::scan::write_to_disk(root.join("a/b/two.bin"), vec![0u8; 4096]).unwrap();
         (dir, root)
     }
 
@@ -1082,7 +1092,7 @@ mod tests {
         let placeholder = fs::File::create(root.join("placeholder.bin")).unwrap();
         placeholder.set_len(4 * 1024 * 1024 * 1024).unwrap(); // 4 GiB logical
         drop(placeholder);
-        fs::write(root.join("real.bin"), vec![0u8; 4096]).unwrap();
+        crate::scan::write_to_disk(root.join("real.bin"), vec![0u8; 4096]).unwrap();
 
         let tree = scan(&root, 2).unwrap();
         assert_eq!(tree.root().total_files, 2);
@@ -1105,7 +1115,7 @@ mod tests {
         fs::create_dir_all(root.join("a")).unwrap();
         fs::create_dir_all(root.join("b")).unwrap();
         let original = root.join("a/payload.bin");
-        fs::write(&original, vec![0x5a; 1024 * 1024]).unwrap();
+        write_to_disk(&original, vec![0x5a; 1024 * 1024]).unwrap();
         fs::hard_link(&original, root.join("b/payload.bin")).unwrap();
 
         let allocated = fs::metadata(&original).unwrap().blocks() * 512;
@@ -1141,7 +1151,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let original = root.join("original.bin");
         let clone = root.join("clone.bin");
-        fs::write(&original, vec![0x5a; 4 * 1024 * 1024]).unwrap();
+        crate::scan::write_to_disk(&original, vec![0x5a; 4 * 1024 * 1024]).unwrap();
 
         let source = CString::new(original.as_os_str().as_bytes()).unwrap();
         let destination = CString::new(clone.as_os_str().as_bytes()).unwrap();
@@ -1192,7 +1202,7 @@ mod tests {
         let (_guard, root) = fixture();
         let outside = root.parent().unwrap().join("outside");
         fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join("huge.bin"), vec![0u8; 65536]).unwrap();
+        crate::scan::write_to_disk(outside.join("huge.bin"), vec![0u8; 65536]).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
 
         let tree = scan(&root, 4).unwrap();
@@ -1222,7 +1232,7 @@ mod tests {
         let (_guard, root) = fixture();
         let locked = root.join("locked");
         fs::create_dir_all(&locked).unwrap();
-        fs::write(locked.join("x.bin"), vec![0u8; 4096]).unwrap();
+        crate::scan::write_to_disk(locked.join("x.bin"), vec![0u8; 4096]).unwrap();
         let mut perms = fs::metadata(&locked).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o000);
         fs::set_permissions(&locked, perms).unwrap();
@@ -1250,7 +1260,7 @@ mod tests {
         let (_guard, root) = fixture();
         let secret = root.join("secret");
         fs::create_dir_all(secret.join("inside")).unwrap();
-        fs::write(secret.join("inside/blob.bin"), vec![0u8; 65536]).unwrap();
+        crate::scan::write_to_disk(secret.join("inside/blob.bin"), vec![0u8; 65536]).unwrap();
 
         let tree = scan_with_markers(
             &root,

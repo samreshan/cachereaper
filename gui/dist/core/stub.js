@@ -235,6 +235,8 @@ function removeDuplicate(input, action) {
   return record;
 }
 
+const contentsOf = (path) => current?.findings.find((finding) => finding.path === path)?.contents || [];
+
 export const commands = {
   // scanning
   scan_request: scan,
@@ -249,16 +251,19 @@ export const commands = {
     await wait(dryRun ? 60 : 1100);
     const skipped = targets.length > 4 ? [`${targets[targets.length - 1].path}: changed since the scan`] : [];
     const done = skipped.length ? targets.slice(0, -1) : targets;
-    const freed = done.reduce((sum, target) => sum + target.size, 0);
-    if (dryRun) return { freed, removed: done.length, skipped, receipt_id: null, audit_error: null };
+    const isDownload = (target) => /^(hf-model|python-packages)-copy$/.test(target.rule_id);
+    const sum = (list) => list.reduce((total, target) => total + target.size, 0);
+    const trashed = sum(done.filter(isDownload));
+    const freed = sum(done) - trashed;
+    if (dryRun) return { freed, trashed, removed: done.length, skipped, receipt_id: null, audit_error: null };
     for (const target of done) removed.add(target.path);
     const id = `r-${Date.now()}`;
     actions.unshift({
-      id, at: Date.now(), action: "cache-purge", state: "complete", root: current?.root_path || "", estimated_bytes: freed, actual_free_space_change: Math.round(freed * 0.97), recoverable: false,
-      recovery: "Cleanup receipts are audit records, not undo data", warning: skipped.length ? "1 item was skipped" : null,
-      items: targets.map((target) => ({ path: target.path, state: done.includes(target) ? "removed" : "skipped", detail: done.includes(target) ? "" : "changed since the scan", logical_size: target.size })),
+      id, at: Date.now(), action: "cache-purge", state: "complete", root: current?.root_path || "", estimated_bytes: freed + trashed, actual_free_space_change: Math.round(freed * 0.97), recoverable: trashed > 0,
+      recovery: trashed ? "Put back what is still in the Trash. The rest was deleted" : "Cleanup receipts are audit records, not undo data", warning: skipped.length ? "1 item was skipped" : null,
+      items: targets.map((target) => ({ path: target.path, state: done.includes(target) ? "removed" : "skipped", detail: done.includes(target) ? "" : "changed since the scan", logical_size: target.size, ...(done.includes(target) && isDownload(target) ? { trashed_to: `/Users/you/.Trash/${target.path.split("/").pop()}`, contents: contentsOf(target.path) } : {}) })),
     });
-    return { freed, removed: done.length, skipped, receipt_id: id, audit_error: null };
+    return { freed, trashed, removed: done.length, skipped, receipt_id: id, audit_error: null };
   },
   quarantine_duplicate: async ({ input }) => { await wait(500); return removeDuplicate(input, "quarantine"); },
   trash_duplicate: async ({ input }) => { await wait(500); return { action: "trash", record: removeDuplicate(input, "trash") }; },
@@ -308,7 +313,7 @@ export const commands = {
   // history
   history_list: async () => actions.filter((entry) => entry.action === "cache-purge").map((entry) => ({
     receipt_id: entry.id, started_at: entry.at, root: entry.root, estimated_bytes: entry.estimated_bytes, free_before: null,
-    items: entry.items.map((item) => ({ schema: 1, kind: "item", path: item.path, rule: "", tier: "low", label: "", regen: "", estimated_bytes: item.logical_size, status: item.state, reason: item.detail })),
+    items: entry.items.map((item) => ({ schema: 1, kind: "item", path: item.path, rule: "", tier: "low", label: "", regen: "", estimated_bytes: item.logical_size, status: item.state, reason: item.detail, trashed_to: item.trashed_to, contents: item.contents })),
     summary: { schema: 1, kind: "summary", finished_at: entry.at + 4000, removed_count: entry.items.length, skipped_count: 0, estimated_removed_bytes: entry.estimated_bytes, free_after: null, signed_free_space_change: entry.actual_free_space_change, complete: true },
     complete: true, legacy: false, parse_warning: null,
   })),

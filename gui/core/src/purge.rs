@@ -22,6 +22,8 @@ use crate::proven::Locations;
 #[derive(Debug, Default, serde::Serialize)]
 pub struct PurgeResult {
     pub freed: u64,
+    /// bytes moved to the Trash, which are not free until it is emptied
+    pub trashed: u64,
     pub removed: usize,
     /// human-readable "path: why" lines for anything refused or failed
     pub skipped: Vec<String>,
@@ -87,13 +89,21 @@ fn write_line<T: serde::Serialize>(file: &mut std::fs::File, value: &T) -> std::
     file.flush()
 }
 
+/// Moves a path to the system Trash and says where it went. The app supplies it;
+/// without one, a rule that only allows the Trash removes nothing.
+pub type Mover<'a> = &'a dyn Fn(&Path) -> Result<PathBuf, String>;
+
+fn no_trash(_: &Path) -> Result<PathBuf, String> {
+    Err("there is no Trash to move it to".to_string())
+}
+
 pub fn purge(
     targets: &[Target],
     allowed: &[PathBuf],
     reference_roots: &[PathBuf],
     dry_run: bool,
 ) -> PurgeResult {
-    purge_reporting(targets, allowed, reference_roots, dry_run, || {})
+    purge_reporting(targets, allowed, reference_roots, dry_run, &no_trash, || {})
 }
 
 /// `purge`, calling `finished` whenever one target is done, removed or not, and
@@ -103,6 +113,7 @@ pub fn purge_reporting(
     allowed: &[PathBuf],
     reference_roots: &[PathBuf],
     dry_run: bool,
+    trash: Mover<'_>,
     finished: impl Fn(),
 ) -> PurgeResult {
     purge_in(
@@ -112,10 +123,12 @@ pub fn purge_reporting(
         dry_run,
         &home().join(".cachereaper"),
         &Locations::system(),
+        trash,
         &finished,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn purge_in(
     targets: &[Target],
     allowed: &[PathBuf],
@@ -123,6 +136,7 @@ pub(crate) fn purge_in(
     dry_run: bool,
     audit_dir: &Path,
     at: &Locations,
+    trash: Mover<'_>,
     finished: &dyn Fn(),
 ) -> PurgeResult {
     let mut result = PurgeResult::default();
@@ -203,11 +217,22 @@ pub(crate) fn purge_in(
             }
             continue;
         }
+        let to_trash = crate::proven::rule(&target.rule_id).is_some_and(|rule| rule.trash);
         if dry_run {
-            result.freed += target.size;
+            *(if to_trash {
+                &mut result.trashed
+            } else {
+                &mut result.freed
+            }) += target.size;
             result.removed += 1;
             continue;
         }
+
+        let contents = if to_trash {
+            crate::downloads::contents(&target.rule_id, &target.path)
+        } else {
+            Vec::new()
+        };
 
         // Written before anything is touched, so that if the process ends during
         // the removal the receipt still names what was being removed. A quit or a
@@ -215,8 +240,17 @@ pub(crate) fn purge_in(
         // and the end of the receipt are synced, because syncing every line would
         // slow a cleaning of thousands of small folders badly.
         if let Some((header, file)) = log.as_mut() {
-            header.started = Some(ReceiptStarted::new(target));
-            if let Err(error) = write_line(file, header) {
+            header.started = Some(ReceiptStarted {
+                contents: contents.clone(),
+                ..ReceiptStarted::new(target)
+            });
+            let mut written = write_line(file, header);
+            // What was in a folder is the one thing here worth a sync: it is how
+            // to get it back once the Trash is emptied.
+            if to_trash && written.is_ok() {
+                written = file.sync_all();
+            }
+            if let Err(error) = written {
                 result.audit_error = Some(error.to_string());
                 result.skipped.push(format!(
                     "audit append failed before deletion; stopped: {error}"
@@ -227,14 +261,23 @@ pub(crate) fn purge_in(
 
         // a Codex worktree goes through `git worktree remove`, which also drops
         // the main repo's record of it; everything else is a plain delete
-        let outcome = crate::proven::remove(&target.rule_id, &target.path).unwrap_or_else(|| {
-            if target.path.is_dir() {
-                std::fs::remove_dir_all(&target.path)
+        let mut trashed_to = String::new();
+        let outcome = if to_trash {
+            if contents.is_empty() {
+                Err("could not record what is in it".to_string())
             } else {
-                std::fs::remove_file(&target.path)
+                trash(&target.path).map(|place| trashed_to = place.to_string_lossy().into_owned())
             }
-            .map_err(|err| err.to_string())
-        });
+        } else {
+            crate::proven::remove(&target.rule_id, &target.path).unwrap_or_else(|| {
+                if target.path.is_dir() {
+                    std::fs::remove_dir_all(&target.path)
+                } else {
+                    std::fs::remove_file(&target.path)
+                }
+                .map_err(|err| err.to_string())
+            })
+        };
         match outcome {
             Err(err) => {
                 receipt_skipped += 1;
@@ -252,13 +295,23 @@ pub(crate) fn purge_in(
                 continue;
             }
             Ok(()) => {
-                result.freed += target.size;
+                *(if to_trash {
+                    &mut result.trashed
+                } else {
+                    &mut result.freed
+                }) += target.size;
                 result.removed += 1;
             }
         }
 
         if let Some((_, file)) = log.as_mut() {
-            if let Err(error) = write_line(file, &receipt_item(target, "removed", "")) {
+            let item = ReceiptItem {
+                reason: if to_trash { "Moved to the Trash" } else { "" }.to_string(),
+                trashed_to,
+                contents,
+                ..receipt_item(target, "removed", "")
+            };
+            if let Err(error) = write_line(file, &item) {
                 result.audit_error = Some(error.to_string());
                 result.skipped.push(format!(
                     "audit append failed after deletion; stopped: {error}"
@@ -276,7 +329,7 @@ pub(crate) fn purge_in(
             finished_at: now_millis(),
             removed_count: result.removed,
             skipped_count: receipt_skipped,
-            estimated_removed_bytes: result.freed,
+            estimated_removed_bytes: result.freed + result.trashed,
             free_after,
             signed_free_space_change: signed_free_space_change(free_before, free_after),
             complete: result.audit_error.is_none(),
@@ -304,6 +357,8 @@ fn receipt_item(target: &Target, status: &str, reason: &str) -> ReceiptItem {
         estimated_bytes: target.size,
         status: status.to_string(),
         reason: reason.to_string(),
+        trashed_to: String::new(),
+        contents: Vec::new(),
     }
 }
 
@@ -326,6 +381,7 @@ mod tests {
             dry_run,
             audit_dir,
             &at,
+            &no_trash,
             &|| {},
         )
     }
@@ -590,6 +646,7 @@ mod tests {
             false,
             &audit,
             &Locations::system(),
+            &no_trash,
             &|| finished.set(finished.get() + 1),
         );
         assert_eq!(result.removed, 1);
@@ -653,7 +710,89 @@ mod tests {
             false,
             &root.join(".audit"),
             &Locations::system(),
+            &no_trash,
             &|| std::process::exit(9), // no unwinding, no destructors
+        );
+    }
+
+    /// Runs one package folder through the whole purge with a made-up Trash.
+    #[cfg(target_os = "macos")]
+    fn trash_packages(
+        project: &crate::downloads::tests::Project,
+        trash: Mover<'_>,
+    ) -> (PurgeResult, String) {
+        let lib = project.path("tmp/lib");
+        let audit = project.path(".audit");
+        let mut target = target(lib, "lib");
+        target.rule_id = crate::downloads::PACKAGES.into();
+        target.size = 7;
+        let result = purge_in(
+            &[target],
+            std::slice::from_ref(&project.0),
+            &[],
+            false,
+            &audit,
+            &Locations::system(),
+            trash,
+            &|| {},
+        );
+        let id = result.receipt_id.clone().unwrap();
+        let receipt = std::fs::read_to_string(audit.join(format!("receipt-{id}.jsonl"))).unwrap();
+        (result, receipt)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_download_moves_to_the_trash_and_the_receipt_says_what_it_was() {
+        use crate::downloads::tests::{install, Project};
+        let project = Project::new();
+        install(&project.path("tmp/lib"), "pkg", false);
+        let bin = project.path("bin-of-the-test");
+        let (result, receipt) = trash_packages(&project, &|path| {
+            std::fs::rename(path, &bin).map_err(|error| error.to_string())?;
+            Ok(bin.clone())
+        });
+        assert_eq!(result.skipped, Vec::<String>::new());
+        assert_eq!((result.removed, result.trashed, result.freed), (1, 7, 0));
+        assert!(bin.join("pkg/__init__.py").is_file(), "moved, not deleted");
+        let item = receipt
+            .lines()
+            .find(|line| line.contains("\"item\""))
+            .unwrap();
+        assert!(
+            item.contains("pkg==1.0") && item.contains("bin-of-the-test"),
+            "{item}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_trash_that_fails_leaves_everything_in_place() {
+        use crate::downloads::tests::{install, Project};
+        let project = Project::new();
+        install(&project.path("tmp/lib"), "pkg", false);
+        let (result, _) = trash_packages(&project, &no_trash);
+        assert_eq!((result.removed, result.trashed, result.freed), (0, 0, 0));
+        assert!(
+            result.skipped[0].contains("there is no Trash"),
+            "{:?}",
+            result.skipped
+        );
+        assert!(project.path("tmp/lib/pkg/__init__.py").is_file());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_saved_after_the_scan_stops_the_move() {
+        use crate::downloads::tests::{install, put, Project};
+        let project = Project::new();
+        install(&project.path("tmp/lib"), "pkg", false);
+        put(project.path("tmp/lib/pkg/__init__.py"), b"my own edit");
+        let (result, _) = trash_packages(&project, &|_| panic!("it must not get this far"));
+        assert!(
+            result.skipped[0].ends_with("a file does not match its checksum"),
+            "{:?}",
+            result.skipped
         );
     }
 }

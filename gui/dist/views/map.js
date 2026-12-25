@@ -486,7 +486,8 @@ export default {
    */
   reap() {
     const { tree, store, theme } = this.ctx;
-    const { nodes, gone } = store.state;
+    const { nodes, gone, payload } = store.state;
+    if (payload !== this.payload) return; // a newer scan came in while hidden, and is loaded next
     const before = this.paint;
     this.shares = cacheShares(nodes, gone);
     if (!this.scene && !this.motion) return;

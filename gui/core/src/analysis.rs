@@ -412,22 +412,22 @@ mod tests {
         ));
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::create_dir_all(root.join("b")).unwrap();
-        std::fs::write(
+        crate::scan::write_to_disk(
             root.join("a/photo.jpg"),
             vec![7u8; DUPLICATE_MIN_BYTES as usize],
         )
         .unwrap();
-        std::fs::write(
+        crate::scan::write_to_disk(
             root.join("b/copy.jpg"),
             vec![7u8; DUPLICATE_MIN_BYTES as usize],
         )
         .unwrap();
-        std::fs::write(
+        crate::scan::write_to_disk(
             root.join("b/different.jpg"),
             vec![8u8; DUPLICATE_MIN_BYTES as usize],
         )
         .unwrap();
-        std::fs::write(root.join("notes.txt"), b"small").unwrap();
+        crate::scan::write_to_disk(root.join("notes.txt"), b"small").unwrap();
         root
     }
 
@@ -468,7 +468,7 @@ mod tests {
         let many = root.join("many");
         std::fs::create_dir_all(&many).unwrap();
         for index in 0..MAX_FILE_INSIGHTS + 5 {
-            std::fs::write(many.join(index.to_string()), b"x").unwrap();
+            crate::scan::write_to_disk(many.join(index.to_string()), b"x").unwrap();
         }
         let tree = scan_with_options(
             &root,
@@ -531,7 +531,7 @@ mod tests {
         assert_eq!(second.hash_cache_misses, 0);
         assert!(second.hash_cache_hits >= 5);
 
-        std::fs::write(
+        crate::scan::write_to_disk(
             root.join("b/different.jpg"),
             vec![6u8; DUPLICATE_MIN_BYTES as usize],
         )

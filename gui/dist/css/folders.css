@@ -1,0 +1,32 @@
+/* big folders */
+.folders-item + .folders-item { border-top: 1px solid var(--hairline); }
+.folders-row { align-items: flex-start; min-height: 56px; padding: 11px 10px 11px 12px; }
+.folders-row::before { display: none; }
+.folders-row:hover { background: var(--surface-hover); }
+.folders-row .row-meta, .folders-row .row-size { padding-top: 2px; }
+.folders-row .row-trailing { justify-content: flex-end; min-width: 104px; margin-top: -3px; } /* keeps sizes in one column */
+.folders-level-1 { padding-left: 38px; }
+.folders-level-2 { padding-left: 64px; }
+.folders-parts { background: var(--fill-soft, transparent); }
+.folders-parts > .folders-item { border-top: 1px solid var(--hairline); }
+.folders-toggle { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-small); background: transparent; color: var(--ink-2); }
+button.folders-toggle:hover { background: var(--fill); color: var(--ink); }
+.folders-toggle .icon { transition: transform var(--normal) var(--ease); }
+.folders-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.folders-title { display: flex; align-items: center; min-width: 0; }
+.folders-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.folders-label { flex: none; margin-left: 10px; }
+.folders-downloadable { background: var(--low-soft, var(--fill)); color: var(--low-ink, var(--ink)); }
+.folders-irreplaceable, .folders-in-use { background: var(--high-soft, var(--fill)); color: var(--high-ink, var(--ink)); }
+.folders-why { white-space: normal; overflow-wrap: anywhere; }
+.folders-why > * + * { margin-top: 2px; }
+.folders-inside { color: var(--ink); }
+.folders-foot { margin: 16px 2px 0; font-size: var(--text-sm); color: var(--ink-2); }
+
+/* the review sheet, for what goes to the Trash */
+.clean-download { padding: 0 16px 12px 36px; font-size: var(--text-sm); color: var(--ink-2); }
+.clean-download-head { display: flex; align-items: center; }
+.clean-download-head .path { flex: 1 1 auto; }
+.clean-download-head .path-base { color: var(--ink); }
+.clean-download p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.clean-download-used { color: var(--ink); }

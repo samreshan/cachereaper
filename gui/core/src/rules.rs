@@ -93,6 +93,9 @@ pub struct ProvenRule {
     pub warn: String,
     pub system: bool,
     pub os: String,
+    /// moved to the Trash, never deleted; see `downloads`
+    #[serde(default)]
+    pub trash: bool,
 }
 
 impl ProvenRule {
@@ -111,6 +114,9 @@ pub struct Rules {
     /// Missing means none: a rule without its proof is never claimed.
     #[serde(default)]
     pub proven: Vec<ProvenRule>,
+    /// Endings of files people make; see `folders`.
+    #[serde(default)]
+    pub own_work_suffixes: Vec<String>,
 }
 
 impl Rules {
@@ -515,12 +521,49 @@ pub fn artifact_findings(tree: &Tree) -> Vec<Finding> {
     artifact_findings_in(tree, &crate::guard::home())
 }
 
-fn artifact_findings_in(tree: &Tree, home: &Path) -> Vec<Finding> {
-    let matcher = ArtifactMatcher::new();
-    let mut direct = Vec::new();
-    let mut deferred: Vec<(u32, PathBuf, ArtifactRule)> = Vec::new();
-    let mut proven = Vec::new();
+/// node_modules of the agent worktrees in a `.claude` folder, the one thing the
+/// walk looks at in there. Mirrors the `.claude` step in `discover_projects`.
+fn worktree_packages(tree: &Tree, dot_claude: &crate::scan::Node) -> Vec<Finding> {
+    let Some(rule) = crate::proven::rule("worktree-node-modules") else {
+        return Vec::new();
+    };
+    let named = |node: &crate::scan::Node, name: &str| {
+        node.children
+            .iter()
+            .copied()
+            .find(|&child| tree.nodes[child as usize].name == name)
+    };
+    let Some(folder) = named(dot_claude, "worktrees") else {
+        return Vec::new();
+    };
+    let at = Locations::system();
+    tree.nodes[folder as usize]
+        .children
+        .iter()
+        .filter_map(|&worktree| named(&tree.nodes[worktree as usize], "node_modules"))
+        .filter_map(|found| {
+            let path = tree.path_of(found);
+            let claimed = !is_user_excluded(tree, &path)
+                && crate::guard::path_is_protected(&path).is_empty()
+                && crate::proven::prove(&rule.id, &path, &at).is_empty();
+            claimed.then(|| proven_finding(tree, found, path, rule))
+        })
+        .collect()
+}
 
+/// The rule for a folder that looks like a download that can prove itself.
+pub(crate) fn download_rule(tree: &Tree, node: &crate::scan::Node) -> Option<&'static ProvenRule> {
+    let inside = node
+        .children
+        .iter()
+        .map(|&child| tree.nodes[child as usize].name.as_str());
+    crate::proven::rule(crate::downloads::rule_for(&node.name, inside)?)
+        .filter(|rule| rule.applies_here())
+}
+
+/// Where projects are looked for, per folder. Says nothing about what a rule has
+/// already claimed.
+pub(crate) fn project_places(tree: &Tree, home: &Path) -> Vec<bool> {
     // Replicate the CLI's traversal decisions so both halves claim the same set:
     // top-level directories like Library/Applications are not searched for
     // project artifacts, hidden directories are skipped unless they are
@@ -540,7 +583,6 @@ fn artifact_findings_in(tree: &Tree, home: &Path) -> Vec<Finding> {
         .collect();
 
     let mut eligible = vec![false; tree.nodes.len()];
-    let mut claimed = vec![false; tree.nodes.len()];
     eligible[0] = true;
 
     for idx in 1..tree.nodes.len() {
@@ -550,12 +592,32 @@ fn artifact_findings_in(tree: &Tree, home: &Path) -> Vec<Finding> {
             !node.name.starts_with('.') || hidden_artifacts.contains(node.name.as_str());
         let top = node.depth == 1 || node.parent == home;
         let top_ok = !top || !skip_top.contains(node.name.as_str());
-        eligible[idx] = eligible[parent] && !claimed[parent] && hidden_ok && top_ok;
+        eligible[idx] = eligible[parent] && hidden_ok && top_ok;
     }
+    eligible
+}
+
+pub(crate) fn artifact_findings_in(tree: &Tree, home: &Path) -> Vec<Finding> {
+    let matcher = ArtifactMatcher::new();
+    let mut direct = Vec::new();
+    let mut deferred: Vec<(u32, PathBuf, ArtifactRule)> = Vec::new();
+    let mut proven = Vec::new();
+    let mut around = crate::downloads::Around::default();
+
+    let mut eligible = project_places(tree, home);
+    let mut claimed = vec![false; tree.nodes.len()];
 
     for idx in 0..tree.nodes.len() {
         let node = &tree.nodes[idx];
-        if node.parent == NONE || !eligible[idx] {
+        if node.parent == NONE {
+            continue;
+        }
+        let parent = node.parent as usize;
+        eligible[idx] &= eligible[parent] && !claimed[parent];
+        if node.name == ".claude" && eligible[parent] && !claimed[parent] {
+            proven.extend(worktree_packages(tree, node));
+        }
+        if !eligible[idx] {
             continue;
         }
         let parent = &tree.nodes[node.parent as usize];
@@ -578,6 +640,13 @@ fn artifact_findings_in(tree: &Tree, home: &Path) -> Vec<Finding> {
             if let Some(rule) = crate::proven::match_dir(&node.name, &path) {
                 claimed[idx] = true;
                 proven.push(proven_finding(tree, idx as u32, path, rule));
+            } else if let Some(rule) = download_rule(tree, node) {
+                if crate::guard::path_is_protected(&path).is_empty()
+                    && crate::downloads::offered(&rule.id, &path, &mut around).is_empty()
+                {
+                    claimed[idx] = true;
+                    proven.push(proven_finding(tree, idx as u32, path, rule));
+                }
             }
             continue;
         };
@@ -705,6 +774,40 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn nothing_in_a_claimed_folder_is_claimed_again_at_any_depth() {
+        let project = crate::downloads::tests::Project::new();
+        crate::downloads::tests::put(project.path("package.json"), b"{}");
+        // build output by name, but git does not ignore it
+        for dir in [
+            "out/node_modules/a",
+            "out/sub/node_modules/a",
+            "node_modules/a",
+        ] {
+            std::fs::create_dir_all(project.path(dir)).unwrap();
+        }
+        let git = |args: &[&str]| {
+            let out = crate::proven::git(&project.0, args).unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        crate::downloads::tests::put(project.path("package-lock.json"), b"{}");
+        crate::downloads::tests::put(project.path(".gitignore"), b"/node_modules\n");
+        git(&["add", "package.json", "package-lock.json", ".gitignore"]);
+        git(&[&who[..], &["commit", "-q", "-m", "x"]].concat());
+        git(&["worktree", "add", "-q", "out/.claude/worktrees/w"]);
+        std::fs::create_dir_all(project.path("out/.claude/worktrees/w/node_modules/a")).unwrap();
+        let vocabulary = marker_vocabulary();
+        let tree = crate::scan::scan_with_markers(&project.0, 2, vocabulary, Vec::new(), |_, _| {})
+            .unwrap();
+        let found: Vec<_> = artifact_findings_in(&tree, &project.path("home"))
+            .into_iter()
+            .map(|finding| finding.path)
+            .collect();
+        assert_eq!(found, [project.path("node_modules")]);
+    }
+
     #[test]
     fn excluded_artifact_keeps_tree_boundary_without_becoming_a_finding() {
         let root = std::env::temp_dir().join(format!(
@@ -717,7 +820,7 @@ mod tests {
         ));
         let excluded = root.join("node_modules");
         std::fs::create_dir_all(excluded.join("package")).unwrap();
-        std::fs::write(excluded.join("package/blob"), b"data").unwrap();
+        crate::scan::write_to_disk(excluded.join("package/blob"), b"data").unwrap();
         let tree = crate::scan::scan_with_options(
             &root,
             crate::scan::ScanOptions {
@@ -744,7 +847,8 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(root.join("node_modules/package")).unwrap();
-        std::fs::write(root.join("node_modules/package/blob"), vec![1u8; 8192]).unwrap();
+        crate::scan::write_to_disk(root.join("node_modules/package/blob"), vec![1u8; 8192])
+            .unwrap();
         let tree =
             crate::scan::scan_with_markers(&root, 2, marker_vocabulary(), Vec::new(), |_, _| {})
                 .unwrap();

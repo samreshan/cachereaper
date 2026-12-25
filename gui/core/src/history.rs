@@ -33,6 +33,12 @@ pub struct ReceiptItem {
     pub estimated_bytes: u64,
     pub status: String,
     pub reason: String,
+    /// where the Trash put it, for a folder that was moved and not deleted
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub trashed_to: String,
+    /// what was in it, so it can be downloaded again
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contents: Vec<String>,
 }
 
 /// Written just before a removal starts; the `ReceiptItem` that follows says how
@@ -53,6 +59,8 @@ pub struct ReceiptStarted {
     pub label: String,
     pub regen: String,
     pub estimated_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contents: Vec<String>,
 }
 
 const CUT_SHORT: &str =
@@ -70,6 +78,7 @@ impl ReceiptStarted {
             label: target.label.clone(),
             regen: target.regen.clone(),
             estimated_bytes: target.size,
+            contents: Vec::new(),
         }
     }
 
@@ -87,6 +96,8 @@ impl ReceiptStarted {
             estimated_bytes: self.estimated_bytes,
             status: "skipped".to_string(),
             reason: CUT_SHORT.to_string(),
+            trashed_to: String::new(),
+            contents: self.contents,
         }
     }
 }
@@ -214,6 +225,7 @@ pub fn action_history_from(dir: &Path) -> Result<Vec<ActionHistoryEntry>, String
                 .filter(|item| item.status == "removed")
                 .map(|item| item.estimated_bytes)
                 .sum();
+            let in_trash = receipt.items.iter().any(|item| !item.trashed_to.is_empty());
             ActionHistoryEntry {
                 id: receipt.receipt_id,
                 at: receipt
@@ -231,8 +243,12 @@ pub fn action_history_from(dir: &Path) -> Result<Vec<ActionHistoryEntry>, String
                     .summary
                     .as_ref()
                     .and_then(|summary| summary.signed_free_space_change),
-                recoverable: false,
-                recovery: "Cleanup receipts are audit records, not undo data".to_string(),
+                recoverable: in_trash,
+                recovery: if in_trash {
+                    "Put back what is still in the Trash. The rest was deleted".to_string()
+                } else {
+                    "Cleanup receipts are audit records, not undo data".to_string()
+                },
                 warning: receipt.parse_warning,
                 items: receipt
                     .items
@@ -380,6 +396,8 @@ fn parse_receipt(path: &Path, file_name: &str) -> std::io::Result<Option<Receipt
                     estimated_bytes: value["bytes"].as_u64().unwrap_or(0),
                     status: "removed".to_string(),
                     reason: String::new(),
+                    trashed_to: String::new(),
+                    contents: Vec::new(),
                 });
             }
             _ => malformed += 1,
