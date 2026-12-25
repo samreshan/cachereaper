@@ -10,7 +10,7 @@ import { buildDemoPayload, demoRuleIds } from "./demo.js";
 
 const flags = new URLSearchParams(location.search);
 export const flag = (name) => flags.has(name);
-const VERSION = "3.0.0-dev";
+const VERSION = "3.1.0-dev";
 const DAY = 86_400_000;
 const GB = 1024 ** 3;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
