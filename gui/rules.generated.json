@@ -396,6 +396,17 @@
       "os": "macos"
     },
     {
+      "id": "claude-cache-noindex",
+      "tier": "medium",
+      "glob": "Library/Application Support/Claude/Cache.noindex",
+      "label": "Claude Desktop web cache",
+      "regen": "rebuilt on launch",
+      "children": false,
+      "warn": "quit Claude first; it writes here while it runs",
+      "system": false,
+      "os": "macos"
+    },
+    {
       "id": "antigravity-backup",
       "tier": "medium",
       "glob": ".gemini/antigravity-backup",
@@ -1001,6 +1012,17 @@
       "os": "any"
     },
     {
+      "id": "android-ndk",
+      "tier": "medium",
+      "glob": "Library/Android/sdk/ndk",
+      "label": "Android NDK versions",
+      "regen": "sdkmanager \"ndk;<version>\", or Android Studio on the next build that needs it",
+      "children": true,
+      "warn": "",
+      "system": false,
+      "os": "macos"
+    },
+    {
       "id": "xdg-cache",
       "tier": "low",
       "glob": ".cache",
@@ -1476,7 +1498,20 @@
       "dir_name": "",
       "warn": "",
       "system": false,
-      "os": "any"
+      "os": "any",
+      "trash": false
+    },
+    {
+      "id": "codex-logs",
+      "tier": "low",
+      "label": "old Codex app logs",
+      "regen": "n/a",
+      "proof": "a <year>/<month>/<day> folder in ~/Library/Logs/com.openai.codex holding only .log files, none open and none written to for 2 days",
+      "dir_name": "",
+      "warn": "",
+      "system": false,
+      "os": "macos",
+      "trash": false
     },
     {
       "id": "claude-code-tmp",
@@ -1487,7 +1522,20 @@
       "dir_name": "",
       "warn": "a resumed session loses its scratchpad and old task output",
       "system": false,
-      "os": "macos"
+      "os": "macos",
+      "trash": false
+    },
+    {
+      "id": "worktree-node-modules",
+      "tier": "medium",
+      "label": "npm packages in agent worktrees",
+      "regen": "npm install / bun install in the worktree",
+      "proof": "node_modules in <repo>/.claude/worktrees/<name>, a linked git worktree with a package.json and a lockfile, where git tracks nothing inside node_modules",
+      "dir_name": "node_modules",
+      "warn": "an agent still working there needs them reinstalled",
+      "system": false,
+      "os": "any",
+      "trash": false
     },
     {
       "id": "brag-work",
@@ -1498,7 +1546,32 @@
       "dir_name": "work",
       "warn": "",
       "system": false,
-      "os": "any"
+      "os": "any",
+      "trash": false
+    },
+    {
+      "id": "hf-model-copy",
+      "tier": "medium",
+      "label": "Hugging Face downloads kept in a project",
+      "regen": "downloaded again by the script that uses it",
+      "proof": "a models--, datasets-- or spaces-- folder in which every file matches the checksum in its name, nothing was added, git tracks nothing, nothing in the project links into it and no program has it open",
+      "dir_name": "",
+      "warn": "a model can be withdrawn or need approval, so check that you can still get it",
+      "system": false,
+      "os": "macos",
+      "trash": true
+    },
+    {
+      "id": "python-packages-copy",
+      "tier": "medium",
+      "label": "Python packages installed into a folder",
+      "regen": "pip install --target again with the same versions",
+      "proof": "a pip install --target folder in which every file matches the checksum pip recorded, nothing was added, git tracks nothing, nothing in the project links into it and no program has it open; never a site-packages or a virtual environment",
+      "dir_name": "",
+      "warn": "a package you built yourself looks the same, so check that none of them is yours",
+      "system": false,
+      "os": "macos",
+      "trash": true
     },
     {
       "id": "adobe-orphaned",
@@ -1509,7 +1582,8 @@
       "dir_name": "",
       "warn": "requires sudo",
       "system": true,
-      "os": "macos"
+      "os": "macos",
+      "trash": false
     },
     {
       "id": "codex-worktree",
@@ -1520,7 +1594,50 @@
       "dir_name": "",
       "warn": "removed with `git worktree remove`, not rm; git-ignored files in it (.env, node_modules) go with it, and the Codex thread loses its checkout",
       "system": false,
-      "os": "any"
+      "os": "any",
+      "trash": false
     }
+  ],
+  "own_work_suffixes": [
+    ".pt",
+    ".pth",
+    ".ckpt",
+    ".safetensors",
+    ".onnx",
+    ".gguf",
+    ".h5",
+    ".npz",
+    ".npy",
+    ".pkl",
+    ".tflite",
+    ".model",
+    ".csv",
+    ".parquet",
+    ".jsonl",
+    ".arrow",
+    ".tfrecord",
+    ".db",
+    ".sqlite",
+    ".wav",
+    ".mp3",
+    ".flac",
+    ".m4a",
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".heic",
+    ".psd",
+    ".tif",
+    ".tiff",
+    ".raw",
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".pptx",
+    ".key",
+    ".pages"
   ]
 }

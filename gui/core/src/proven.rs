@@ -56,10 +56,14 @@ type Finder = fn(&Locations) -> Vec<PathBuf>;
 fn proof_for(rule_id: &str) -> Option<Proof> {
     let proof: Proof = match rule_id {
         "vscode-obsolete-ext" => prove_obsolete_extension,
+        "codex-logs" => prove_finished_codex_logs,
         "claude-code-tmp" => prove_stale_claude_session,
+        "worktree-node-modules" => |path, _| prove_worktree_node_modules(path),
         "brag-work" => |path, _| prove_brag_work(path),
         "adobe-orphaned" => prove_orphaned_adobe_folder,
         "codex-worktree" => prove_finished_codex_worktree,
+        "hf-model-copy" => |path, _| crate::downloads::prove("hf-model-copy", path),
+        "python-packages-copy" => |path, _| crate::downloads::prove("python-packages-copy", path),
         _ => return None,
     };
     Some(proof)
@@ -69,6 +73,7 @@ fn proof_for(rule_id: &str) -> Option<Proof> {
 fn finder_for(rule_id: &str) -> Option<Finder> {
     let find: Finder = match rule_id {
         "vscode-obsolete-ext" => find_obsolete_extensions,
+        "codex-logs" => find_codex_logs,
         "claude-code-tmp" => find_claude_sessions,
         "adobe-orphaned" => find_adobe_folders,
         "codex-worktree" => find_codex_worktrees,
@@ -117,14 +122,14 @@ pub fn discover(
         if !rule.applies_here() || (rule.system && !include_system) {
             continue;
         }
-        for path in find(at) {
-            if skip(&path) || !path_is_protected(&path).is_empty() {
-                continue;
-            }
-            if proof(&path, at).is_empty() {
-                out.push((rule, path));
-            }
+        let mut paths = find(at);
+        paths.retain(|path| !skip(path) && path_is_protected(path).is_empty());
+        if rule.id == "codex-logs" {
+            paths = finished_codex_logs(paths, at);
+        } else {
+            paths.retain(|path| proof(path, at).is_empty());
         }
+        out.extend(paths.into_iter().map(|path| (rule, path)));
     }
     out
 }
@@ -162,11 +167,11 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn is_real_dir(path: &Path) -> bool {
+pub(crate) fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|md| md.is_dir())
 }
 
-fn child_dirs(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn child_dirs(path: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(path) else {
         return Vec::new();
     };
@@ -179,7 +184,7 @@ fn child_dirs(path: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn name_of(path: &Path) -> &str {
+pub(crate) fn name_of(path: &Path) -> &str {
     path.file_name().and_then(OsStr::to_str).unwrap_or("")
 }
 
@@ -257,6 +262,241 @@ fn find_obsolete_extensions(at: &Locations) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// files another process has open
+// ---------------------------------------------------------------------------
+//
+// lsof names a file however it likes: relative, through a symlink, or not at
+// all. So its names are never compared with ours. A file is its device and inode.
+
+const LSOF: &str = "/usr/sbin/lsof";
+const UNSURE: &str = "cannot check for open files";
+
+/// Every open file this user may see, one field a line, or `None`.
+pub(crate) fn lsof_output() -> Option<String> {
+    let mut command = std::process::Command::new(LSOF);
+    command.args(["-w", "-n", "-P", "-F", "pfDin"]);
+    let out = run(command)?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) type FileIds = HashSet<(u64, u64)>;
+
+/// (device, inode) of the files this process holds, and of everyone else's.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_open_files(output: &str) -> (FileIds, FileIds) {
+    let (mut mine, mut others) = (FileIds::new(), FileIds::new());
+    let mut pid: Option<u32> = None;
+    let mut device: Option<u64> = None;
+    for line in output.lines() {
+        let Some(kind) = line.chars().next() else {
+            continue;
+        };
+        let value = &line[kind.len_utf8()..];
+        match kind {
+            'p' => {
+                pid = value.parse().ok();
+                device = None;
+            }
+            'f' => device = None,
+            'D' => device = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok(),
+            'i' => {
+                if let (Some(device), Ok(inode)) = (device, value.parse()) {
+                    let set = if pid == Some(std::process::id()) {
+                        &mut mine
+                    } else {
+                        &mut others
+                    };
+                    set.insert((device, inode));
+                }
+            }
+            _ => {}
+        }
+    }
+    (mine, others)
+}
+
+/// Files other processes have open right now, or `None` if that is unknown.
+///
+/// This process holds the folder `near` open while it asks. If that is not in
+/// the reply, lsof's numbers cannot be compared with ours, and "nothing is
+/// open" would mean nothing.
+#[cfg(unix)]
+pub(crate) fn files_open_elsewhere(
+    near: &Path,
+    ask: impl FnOnce() -> Option<String>,
+) -> Option<FileIds> {
+    use std::os::unix::fs::MetadataExt;
+
+    let held = std::fs::File::open(near).ok()?;
+    let md = held.metadata().ok()?;
+    let output = ask()?;
+    drop(held);
+    let (mine, others) = parse_open_files(&output);
+    mine.contains(&(md.dev(), md.ino())).then_some(others)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn files_open_elsewhere(
+    _near: &Path,
+    _ask: impl FnOnce() -> Option<String>,
+) -> Option<FileIds> {
+    None
+}
+
+/// Whether any file under `path` is one of `others`; `None` if part of it
+/// cannot be read.
+#[cfg(unix)]
+fn holds_any(path: &Path, others: &FileIds) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            // DirEntry::metadata does not follow symlinks
+            let md = entry.metadata().ok()?;
+            if md.is_dir() {
+                stack.push(entry.path());
+            } else if others.contains(&(md.dev(), md.ino())) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+#[cfg(not(unix))]
+fn holds_any(_path: &Path, _others: &FileIds) -> Option<bool> {
+    None
+}
+
+pub(crate) fn why_open_under(path: &Path, others: Option<&FileIds>) -> String {
+    match others.and_then(|others| holds_any(path, others)) {
+        Some(false) => String::new(),
+        Some(true) => "a file in it is open".to_string(),
+        None => UNSURE.to_string(),
+    }
+}
+
+/// `""` when no other process has a file under `path` open, otherwise why not.
+///
+/// Asks lsof afresh: a proof runs again right before the delete, and an answer
+/// kept from the scan would miss a file opened since.
+pub fn why_in_use(path: &Path) -> String {
+    why_in_use_asking(path, lsof_output)
+}
+
+fn why_in_use_asking(path: &Path, ask: impl FnOnce() -> Option<String>) -> String {
+    why_open_under(path, files_open_elsewhere(path, ask).as_ref())
+}
+
+// ---------------------------------------------------------------------------
+// Codex desktop logs
+// ---------------------------------------------------------------------------
+//
+// The Codex app logs to ~/Library/Logs/com.openai.codex/<year>/<month>/<day>/ and
+// keeps every day. A process that has run for days still writes to the day it
+// started, so the date alone proves nothing. Both signs are needed: nothing open
+// in the folder, and nothing written lately, for a logger that opens the file
+// only while it writes.
+
+pub const CODEX_LOG_IDLE_DAYS: u64 = 2;
+
+fn codex_log_root(at: &Locations) -> PathBuf {
+    at.home
+        .join("Library")
+        .join("Logs")
+        .join("com.openai.codex")
+}
+
+fn days_ago(days: u64) -> SystemTime {
+    SystemTime::now()
+        .checked_sub(Duration::from_secs(days * 86_400))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+pub fn prove_finished_codex_logs(path: &Path, at: &Locations) -> String {
+    let why = why_codex_day_is_live(path, at);
+    if why.is_empty() {
+        why_in_use(path)
+    } else {
+        why
+    }
+}
+
+/// The scan's version of the proof: one look at the open files for all days.
+fn finished_codex_logs(mut paths: Vec<PathBuf>, at: &Locations) -> Vec<PathBuf> {
+    paths.retain(|path| why_codex_day_is_live(path, at).is_empty());
+    if !paths.is_empty() {
+        let others = files_open_elsewhere(&codex_log_root(at), lsof_output);
+        paths.retain(|path| why_open_under(path, others.as_ref()).is_empty());
+    }
+    paths
+}
+
+fn why_codex_day_is_live(path: &Path, at: &Locations) -> String {
+    let root = codex_log_root(at);
+    let digits = |path: &Path, count: usize| {
+        let name = name_of(path);
+        name.len() == count && name.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let dated = path
+        .parent()
+        .zip(grandparent(path))
+        .filter(|(month, year)| {
+            year.parent() == Some(root.as_path())
+                && digits(year, 4)
+                && digits(month, 2)
+                && digits(path, 2)
+        });
+    let Some((month, year)) = dated else {
+        return "not a dated Codex log folder".to_string();
+    };
+    if ![root.as_path(), year, month, path]
+        .into_iter()
+        .all(is_real_dir)
+    {
+        return "not a directory".to_string();
+    }
+    let logs = std::fs::read_dir(path).and_then(|entries| {
+        entries
+            .map(|entry| {
+                let entry = entry?;
+                let named = entry.file_name().to_string_lossy().ends_with(".log");
+                Ok(named && entry.file_type()?.is_file())
+            })
+            .collect::<std::io::Result<Vec<bool>>>()
+    });
+    let Ok(logs) = logs else {
+        return "cannot read it".to_string();
+    };
+    if logs.is_empty() {
+        return "holds no logs".to_string();
+    }
+    if logs.contains(&false) {
+        return "holds something that is not a log".to_string();
+    }
+    if touched_since(path, days_ago(CODEX_LOG_IDLE_DAYS)) {
+        return format!("written to within {CODEX_LOG_IDLE_DAYS} days");
+    }
+    String::new()
+}
+
+fn find_codex_logs(at: &Locations) -> Vec<PathBuf> {
+    let root = codex_log_root(at);
+    if !is_real_dir(&root) {
+        return Vec::new();
+    }
+    child_dirs(&root)
+        .iter()
+        .flat_map(|year| child_dirs(year))
+        .flat_map(|month| child_dirs(&month))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -363,11 +603,7 @@ pub fn prove_stale_claude_session(path: &Path, at: &Locations) -> String {
     {
         return "not a directory you own".to_string();
     }
-    let window = Duration::from_secs(CLAUDE_TMP_STALE_DAYS * 86_400);
-    let cutoff = SystemTime::now()
-        .checked_sub(window)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    if touched_since(path, cutoff) {
+    if touched_since(path, days_ago(CLAUDE_TMP_STALE_DAYS)) {
         return format!(
             "written to within {CLAUDE_TMP_STALE_DAYS} days; the session may be running"
         );
@@ -397,7 +633,7 @@ fn find_claude_sessions(at: &Locations) -> Vec<PathBuf> {
 // Removal goes through `git worktree remove`, which also drops the main repo's
 // record of it and refuses on its own if the worktree got dirty after the scan.
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Read a child's pipe to the end on its own thread, so a full pipe cannot
 /// stall the child while it is being waited on.
@@ -411,14 +647,21 @@ fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::Joi
     })
 }
 
-/// `git --no-optional-locks -C <dir> <args>`, or `None` if it could not run or
-/// took longer than the CLI's 30 seconds.
-fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Option<Output> {
-    let mut child = git_command()
+/// `git --no-optional-locks -C <dir> <args>`; see `run`.
+pub(crate) fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Option<Output> {
+    let mut command = git_command();
+    command
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)
-        .args(args)
+        .args(args);
+    run(command)
+}
+
+/// What a command printed, or `None` if it could not run or took longer than
+/// the CLI's 30 seconds.
+fn run(mut command: std::process::Command) -> Option<Output> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -426,7 +669,7 @@ fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Option<Output> {
         .ok()?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let deadline = Instant::now() + GIT_TIMEOUT;
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -447,7 +690,7 @@ fn git<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Option<Output> {
     })
 }
 
-fn trimmed(bytes: &[u8]) -> String {
+pub(crate) fn trimmed(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_string()
 }
 
@@ -539,6 +782,64 @@ fn remove_codex_worktree(path: &Path) -> Result<(), String> {
             })
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// packages installed in agent worktrees
+// ---------------------------------------------------------------------------
+//
+// Claude Code checks out linked worktrees in <repo>/.claude/worktrees/<name>, and
+// each installs its own node_modules. The project walk stays out of hidden
+// folders, .claude above all, so it looks at this one path in them and no more.
+
+const NODE_LOCKFILES: &[&str] = &[
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+];
+
+pub fn prove_worktree_node_modules(path: &Path) -> String {
+    let place = path.parent().and_then(|worktree| {
+        let folder = worktree.parent()?;
+        Some((worktree, folder, folder.parent()?))
+    });
+    let Some((worktree, folder, dot_claude)) = place.filter(|(_, folder, dot_claude)| {
+        name_of(path) == "node_modules"
+            && name_of(folder) == "worktrees"
+            && name_of(dot_claude) == ".claude"
+    }) else {
+        return "not the node_modules of a .claude/worktrees checkout".to_string();
+    };
+    if ![dot_claude, folder, worktree, path]
+        .into_iter()
+        .all(is_real_dir)
+    {
+        return "not a directory".to_string();
+    }
+    if worktree_main(worktree).is_none() {
+        return "not a linked git worktree".to_string();
+    }
+    if !worktree.join("package.json").is_file() {
+        return "no package.json beside it".to_string();
+    }
+    if !NODE_LOCKFILES
+        .iter()
+        .any(|name| worktree.join(name).is_file())
+    {
+        return "no lockfile beside it".to_string();
+    }
+    match git(worktree, &["ls-files", "--", "node_modules"]) {
+        Some(out) if out.status.success() => {
+            if !trimmed(&out.stdout).is_empty() {
+                return "git tracks files in it".to_string();
+            }
+        }
+        _ => return "git ls-files failed".to_string(),
+    }
+    String::new()
 }
 
 // ---------------------------------------------------------------------------
@@ -821,7 +1122,17 @@ mod tests {
 
         fn delete_within(&self, targets: &[Target], allowed: &[PathBuf]) -> PurgeResult {
             let audit = self.tmp.join(".cachereaper");
-            purge_in(targets, allowed, &[], false, &audit, &self.at, &|| {})
+            let no_trash = |_: &Path| Err("no Trash here".to_string());
+            purge_in(
+                targets,
+                allowed,
+                &[],
+                false,
+                &audit,
+                &self.at,
+                &no_trash,
+                &|| {},
+            )
         }
     }
 
@@ -844,14 +1155,18 @@ mod tests {
             "adobe-orphaned",
             "brag-work",
             "claude-code-tmp",
+            "codex-logs",
             "codex-worktree",
+            "hf-model-copy",
+            "python-packages-copy",
             "vscode-obsolete-ext",
+            "worktree-node-modules",
         ];
         assert_eq!(ids, expected.into_iter().collect());
         for rule in &rules().proven {
             assert!(proof_for(&rule.id).is_some(), "{} has no proof", rule.id);
             assert!(
-                finder_for(&rule.id).is_some() || !rule.dir_name.is_empty(),
+                finder_for(&rule.id).is_some() || !rule.dir_name.is_empty() || rule.trash,
                 "{} can never be found",
                 rule.id
             );
@@ -882,6 +1197,163 @@ mod tests {
     fn a_rule_without_a_proof_never_holds() {
         let case = Case::new("unknown");
         assert!(!prove("no-such-rule", &case.home, &case.at).is_empty());
+    }
+
+    // --- files another process has open ---------------------------------------
+
+    /// Another process keeps `path`, opened by that very spelling, open.
+    #[cfg(target_os = "macos")]
+    struct Holding(std::process::Child);
+
+    #[cfg(target_os = "macos")]
+    impl Holding {
+        fn new(path: &str, cwd: &Path) -> Self {
+            use std::io::Read;
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exec 3<\"$1\" && printf o && read -r _", "sh", path])
+                .current_dir(cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = [0u8; 1];
+            child
+                .stdout
+                .as_mut()
+                .unwrap()
+                .read_exact(&mut ready)
+                .expect("the helper opened the file");
+            Holding(child)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Holding {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            let _ = self.0.wait();
+        }
+    }
+
+    /// `lsof -F pfDin` output in which another process holds `held`.
+    #[cfg(unix)]
+    fn listing(sentinel: Option<&Path>, held: &Path, name: &str) -> String {
+        use std::os::unix::fs::MetadataExt;
+        let entry = |path: &Path| {
+            let md = std::fs::metadata(path).unwrap();
+            format!("f3\nD{:#x}\ni{}\n{name}\n", md.dev(), md.ino())
+        };
+        let me = std::process::id();
+        let mine = sentinel.map(entry).unwrap_or_default();
+        format!("p{me}\n{mine}p{}\n{}", me + 1, entry(held))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_file_is_found_whatever_lsof_calls_it() {
+        // comparing lsof's relative names with absolute paths once matched
+        // nothing, and logs that were in use were deleted
+        let case = Case::new("held");
+        let log = case.home.join("deep").join("app.log");
+        let other = case.tmp.join("other.log");
+        write(&log);
+        write(&other);
+        for name in ["n./app.log", "napp.log", "n/somewhere/else", "n"] {
+            let output = listing(Some(&case.home), &log, name);
+            assert_eq!(
+                why_in_use_asking(&case.home, || Some(output)),
+                "a file in it is open",
+                "{name}"
+            );
+        }
+        let output = listing(Some(&case.home), &other, "n/x");
+        assert_eq!(why_in_use_asking(&case.home, || Some(output)), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_that_cannot_answer_counts_as_in_use() {
+        let case = Case::new("unsure");
+        let other = case.tmp.join("other.log");
+        write(&other);
+        let blind = listing(None, &other, "n/x");
+        for output in [None, Some(String::new()), Some(blind)] {
+            assert_eq!(why_in_use_asking(&case.home, || output), UNSURE);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_lsof_sees_through_relative_and_symlinked_paths() {
+        let case = Case::new("lsof");
+        let log = case.home.join("deep").join("app.log");
+        write(&log);
+        let alias = case.tmp.join("alias");
+        std::os::unix::fs::symlink(&case.home, &alias).unwrap();
+        assert_eq!(why_in_use(&case.home), "");
+        let through = alias.join("deep").join("app.log");
+        for (path, cwd) in [
+            ("deep/app.log", case.home.as_path()),
+            (text(&through), Path::new("/")),
+            (text(&log), Path::new("/")),
+        ] {
+            let _held = Holding::new(path, cwd);
+            assert_eq!(why_in_use(&case.home), "a file in it is open", "{path}");
+        }
+        assert_eq!(why_in_use(&case.home), "");
+    }
+
+    // --- Codex desktop logs --------------------------------------------------
+
+    #[cfg(target_os = "macos")]
+    fn codex_logs(tag: &str) -> (Case, PathBuf) {
+        let case = Case::new(tag);
+        let month = codex_log_root(&case.at).join("2026").join("01");
+        write(&month.join("05").join("codex-desktop-1.log"));
+        write(&month.join("20").join("codex-desktop-2.log"));
+        let old = month.join("05");
+        age(&old, CODEX_LOG_IDLE_DAYS + 1);
+        (case, old)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_codex_log_days_nothing_writes_to_are_claimed() {
+        let (case, old) = codex_logs("codexlogs");
+        assert_eq!(rule("codex-logs").unwrap().tier, "low");
+        assert_eq!(
+            case.found("codex-logs", false),
+            set(std::slice::from_ref(&old))
+        );
+        write(&old.join("session.jsonl"));
+        age(&old, 30);
+        assert!(case.found("codex-logs", false).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_codex_log_opened_after_the_scan_is_not_deleted() {
+        let (case, old) = codex_logs("codexopen");
+        let targets = case.discovered("codex-logs");
+        assert_eq!(targets.len(), 1);
+        let older = old.with_file_name("04");
+        write(&older.join("a.log"));
+        age(&older, 30);
+        {
+            let _held = Holding::new("codex-desktop-1.log", &old);
+            assert_eq!(case.found("codex-logs", false), set(&[older]));
+            let result = case.delete(&targets);
+            assert_eq!(result.removed, 0);
+            assert!(
+                result.skipped[0].contains("no longer proven: a file in it is open"),
+                "{:?}",
+                result.skipped
+            );
+            assert!(old.join("codex-desktop-1.log").exists());
+        }
+        let result = case.delete(&targets);
+        assert_eq!((result.removed, result.skipped), (1, Vec::<String>::new()));
+        assert!(!old.exists() && old.with_file_name("20").exists());
     }
 
     // --- superseded editor extensions ----------------------------------------
@@ -1488,5 +1960,74 @@ mod tests {
         write(&other.join("work").join("draft.txt"));
         std::fs::remove_file(f.out.join("brag-plan.md")).unwrap();
         assert!(f.scan().is_empty());
+    }
+
+    // --- packages installed in agent worktrees -------------------------------
+
+    /// `Worktrees` plus a checkout in the main repository's .claude/worktrees.
+    fn agent_worktree() -> Option<(Worktrees, PathBuf)> {
+        let f = Worktrees::new()?;
+        let agent = f.main.join(".claude").join("worktrees").join("feature");
+        run_git(
+            &f.main,
+            &["worktree", "add", "-q", "--detach", text(&agent)],
+        );
+        write(&agent.join("node_modules").join("pkg").join("blob"));
+        write_text(&agent.join("package.json"), "{}");
+        write_text(&agent.join("yarn.lock"), "");
+        Some((f, agent))
+    }
+
+    fn under_dot_claude(root: &Path) -> Vec<(String, PathBuf)> {
+        let tree =
+            crate::scan::scan_with_markers(root, 2, marker_vocabulary(), Vec::new(), |_, _| {})
+                .unwrap();
+        artifact_findings(&tree)
+            .into_iter()
+            .filter(|finding| finding.path.iter().any(|part| part == ".claude"))
+            .map(|finding| (finding.rule_id, finding.path))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_packages_of_an_agent_worktree_are_claimed_under_dot_claude() {
+        let Some((f, agent)) = agent_worktree() else {
+            return;
+        };
+        write(&f.main.join(".claude").join("node_modules").join("blob"));
+        write(&agent.join("target").join("blob"));
+        write_text(&agent.join("Cargo.toml"), "");
+        let modules = agent.join("node_modules");
+        assert_eq!(
+            under_dot_claude(&f.case.tmp),
+            vec![("worktree-node-modules".to_string(), modules.clone())]
+        );
+
+        for name in ["package.json", "yarn.lock"] {
+            std::fs::rename(agent.join(name), agent.join("aside")).unwrap();
+            assert!(under_dot_claude(&f.case.tmp).is_empty(), "{name}");
+            std::fs::rename(agent.join("aside"), agent.join(name)).unwrap();
+        }
+
+        run_git(&agent, &["add", "-f", "node_modules/pkg/blob"]);
+        assert!(under_dot_claude(&f.case.tmp).is_empty());
+        let target = f.case.target(&modules, "worktree-node-modules");
+        let result = f.case.delete(std::slice::from_ref(&target));
+        assert_eq!(result.removed, 0);
+        assert!(result.skipped[0].contains("git tracks files in it"));
+
+        run_git(&agent, &["rm", "-q", "--cached", "node_modules/pkg/blob"]);
+        let result = f.case.delete(&[target]);
+        assert_eq!((result.removed, result.skipped), (1, Vec::<String>::new()));
+        assert!(!modules.exists() && agent.join("package.json").exists());
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_linked_worktree_keeps_its_packages() {
+        let Some((f, agent)) = agent_worktree() else {
+            return;
+        };
+        std::fs::remove_file(agent.join(".git")).unwrap();
+        assert!(under_dot_claude(&f.case.tmp).is_empty());
     }
 }

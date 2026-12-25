@@ -128,6 +128,7 @@ cachereaper select                           # pick what to remove, interactivel
 cachereaper clean --tier low                 # delete safe caches (confirms first)
 cachereaper clean --tier medium --dry-run    # rehearse it
 cachereaper tools                            # safer vendor commands + all rules
+cachereaper explain ~/project/tmp            # what the parts of a big folder are, and why
 ```
 
 `select` opens a picker where low-risk groups start ticked and medium and high
@@ -168,6 +169,7 @@ file:
 | **App Caches**, **Developer Junk**, **System Junk** | what the rules found. Safe items start ticked, and you review everything before it is cleaned |
 | **Large Files**, **Old Files** | view only: show in Finder, never deleted from here |
 | **Duplicates** | exact copies, proven by reading the files. Move one to the Trash or quarantine. Similar photos, videos and audio are view only |
+| **Big Folders** | after a full scan, what the big folders (500 MB or more) in your projects are and why, when no cleaning rule covers them: in use, probably made here, can be downloaded again. It leaves out Library, Movies, Music, Pictures, hidden folders, and loose files beside a project or a bigger folder. Unmodified downloads can be moved to the Trash; the rest is view only |
 | **Leftovers** | data from apps that no longer seem to be installed, and projects whose build files you can make again. View only |
 | **Planner** | ask a question about the scan, or plan how to free a set amount |
 | **History** | cleanup receipts, quarantine and past scans |
@@ -386,7 +388,7 @@ by hand, before they can start doing this themselves.
 
 ## What it detects
 
-94 known cache locations, 58 of which apply on macOS and 61 on Windows: npm, yarn, pnpm, bun, pip, uv, poetry, cargo, go,
+96 known cache locations, 60 of which apply on macOS and 61 on Windows: npm, yarn, pnpm, bun, pip, uv, poetry, cargo, go,
 gradle, maven, NuGet, composer, CocoaPods, SwiftPM, deno, Homebrew, Playwright,
 Puppeteer, Prisma, Xcode DerivedData and archives, CoreSimulator (including the
 system-wide simulator dyld caches, with `--system`), Google Updater downloads,
@@ -403,9 +405,20 @@ root.
 | --- | --- | --- |
 | `vscode-obsolete-ext` | low | VS Code (or Insiders/Cursor) lists the folder in `extensions/.obsolete` and not in `extensions.json` — versions are never compared |
 | `claude-code-tmp` | medium | a session folder in `/tmp/claude-<uid>/<project>/` that you own and nothing has written to for 7 days |
+| `codex-logs` | low | a dated folder in `~/Library/Logs/com.openai.codex` that holds only `.log` files, none of them open in any app and none written to for 2 days |
+| `hf-model-copy` | medium | a `models--`, `datasets--` or `spaces--` folder in a project in which every file matches the checksum in its name and nothing was added. Git tracks nothing in it, nothing in the project links into it, and no program has it open. macOS only |
+| `python-packages-copy` | medium | a `pip install --target` folder in which every file matches the checksum pip recorded and nothing was added, with the same three checks. Never a `site-packages` or a virtual environment. macOS only |
+| `worktree-node-modules` | medium | `node_modules` in `<repo>/.claude/worktrees/<name>`, a linked worktree with a `package.json` and a lockfile, where git tracks nothing inside it |
 | `brag-work` | medium | `work/` inside `brag-output*/`, beside `brag-plan.md` and a finished `.mp4` (which is kept) |
 | `adobe-orphaned` | medium | `--system`: an `Adobe <product> <version>` folder whose version is not in `/Applications`, when a sibling folder matching an installed version proves how that product names them |
 | `codex-worktree` | high | a linked worktree in `~/.codex/worktrees` with a clean `git status` and every commit on a remote; removed with `git worktree remove` |
+
+A matching checksum shows that a download was not changed. It does not show that you
+can get it again: a package you built yourself passes too, and a model can be
+withdrawn. So `hf-model-copy` and `python-packages-copy` are never chosen for you or
+by the Planner, the review names what is in them and which project files use them, and
+the app moves them to the Trash instead of deleting them. The checksums are read right
+before the move. The command line lists them and removes neither.
 
 Plus project build artifacts, each gated on a marker so a directory is never
 claimed on its name alone:
@@ -431,7 +444,8 @@ claimed on its name alone:
 3. **Never follows symlinks or crosses filesystems.**
 4. **Re-validated at delete time** — a path that changed since the scan is
    skipped, not deleted.
-5. **Stateful data is not a rule at all**: VM disks, chat history, `Downloads`,
+5. **Stateful data is not a rule at all**: VM disks, chat history (a guard also refuses
+   the Claude, Codex and Gemini conversation folders for every rule), `Downloads`,
    and source directories are never offered.
 6. **Every real cleanup gets a durable receipt before deletion starts** in
    `~/.cachereaper/receipt-<milliseconds>-<pid>-<counter>.jsonl`. It records each
@@ -448,8 +462,9 @@ claimed on its name alone:
 Where a vendor command is safer than `rm -rf` — Docker, Colima, rustup, simctl,
 Time Machine snapshots — `cachereaper tools` prints the command instead. The same
 goes for what no rule may touch: simulator runtimes in SIP-protected
-`/System/Library/AssetsV2` (only `xcrun simctl runtime delete` removes them), and
-OneDrive's Lists cache, which sits behind the cloud-sync guard.
+`/System/Library/AssetsV2` (only `xcrun simctl runtime delete` removes them; the
+runtimes on your Mac are listed with their sizes), and OneDrive's Lists cache and
+finished logs, which sit behind the cloud-sync guard.
 
 Cleanup History is local, has no telemetry or network submission, and is kept
 until explicitly cleared. Receipts are an audit trail, not undo; deletion is

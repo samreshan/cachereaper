@@ -13,7 +13,7 @@ import { button, capacityBar, fill, floatingBar, h, menu, promptDialog, spinner,
 export const NAV = [
   { items: [["overview", "Overview"], ["map", "Disk Map"]] },
   { title: "Clean", items: [["apps", "App Caches"], ["developer", "Developer Junk"], ["system", "System Junk"]] },
-  { title: "Files", items: [["large", "Large Files"], ["old", "Old Files"], ["duplicates", "Duplicates"], ["leftovers", "Leftovers"]] },
+  { title: "Files", items: [["folders", "Big Folders"], ["large", "Large Files"], ["old", "Old Files"], ["duplicates", "Duplicates"], ["leftovers", "Leftovers"]] },
   { title: "Tools", items: [["planner", "Planner"], ["history", "History"]] },
 ];
 export const VIEW_IDS = [...NAV.flatMap((section) => section.items.map(([id]) => id)), "settings"];

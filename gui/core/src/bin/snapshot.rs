@@ -11,6 +11,7 @@
 //! Python CLI, which is the cross-check the plan asks for. `tree` feeds the
 //! frontend during development without needing the Tauri shell built.
 
+use cachereaper_core::folders::big_folders;
 use cachereaper_core::rules::{all_findings, marker_vocabulary};
 use cachereaper_core::{
     allowed_roots, analyze, build_insights, human, scan_with_options, withhold_uncleanable,
@@ -67,10 +68,16 @@ fn main() {
         }
         "tree" => {
             let analysis = analyze(&tree, scan_mode, &CancellationToken::new());
+            let mut notes = cachereaper_core::mentions::Notes::default();
+            // before CompactTree gives the findings new ids
+            let big_folders = big_folders(&tree, &findings, &mut notes);
             let compact = CompactTree::new(&tree, findings);
             let nodes = compact.nodes();
-            let findings =
-                compact.finding_payload(&allowed_roots(std::slice::from_ref(&tree.root_path)), &[]);
+            let findings = compact.finding_payload(
+                &allowed_roots(std::slice::from_ref(&tree.root_path)),
+                &[],
+                &mut notes,
+            );
             let mut insights = build_insights(compact.findings(), &analysis);
             withhold_uncleanable(&mut insights, &findings);
             let doc = serde_json::json!({
@@ -96,6 +103,7 @@ fn main() {
                     "volume_free": null,
                 },
                 "findings": &findings,
+                "big_folders": big_folders,
                 "analysis": analysis,
                 "insights": insights,
                 "map_files": compact.map_files(),

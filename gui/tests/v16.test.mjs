@@ -366,7 +366,7 @@ await part("files changed", async () => {
 
 // 2.1: #view-mode #finding-search #finding-table
 await part("sections", async () => {
-  ok(VIEW_IDS.join() === "overview,map,apps,developer,system,large,old,duplicates,leftovers,planner,history,settings", "every section is in the sidebar");
+  ok(VIEW_IDS.join() === "overview,map,apps,developer,system,folders,large,old,duplicates,leftovers,planner,history,settings", "every section is in the sidebar");
   for (const id of VIEW_IDS) {
     const view = go(id);
     ok(view && seen(view) && !/could not open/.test(textOf(view)), `${TITLES[id]} opens`);
@@ -380,6 +380,57 @@ await part("sections", async () => {
   type(byId("toolbar").querySelector("[data-search]"), "nothing-is-called-this");
   ok(!rows().length && /No matches/.test(textOf(view)), "a search without results says so");
   type(byId("toolbar").querySelector("[data-search]"), "");
+});
+
+await part("big folders", async () => {
+  const view = go("folders");
+  await until(() => view.querySelectorAll(".folders-item").length, "folders");
+  ok(/In use/.test(textOf(view)) && /corpus: A program has a file in it open/.test(textOf(view)), "a folder says what it is and why");
+  ok(!find(view, /^Clean /), "a folder that is not a download has no Clean button");
+  const open = () => view.querySelectorAll(".folders-toggle").filter((el) => el.tagName === "BUTTON" && seen(el) && el.getAttribute("aria-expanded") === "false");
+  while (open().length) open()[0].click();
+  const cleans = buttons(view).filter((el) => /^Clean /.test(nameOf(el)));
+  const downloads = store.state.findings.filter((finding) => finding.to_trash);
+  ok(downloads.length === 2 && cleans.length === 2, "only the downloads inside can be cleaned");
+
+  selection.clear();
+  find(view, "Clean libs").click();
+  const box = await sheet("review");
+  const libs = downloads.find((finding) => finding.path.endsWith("/libs"));
+  ok(/Moved to the Trash\. The space is free once you empty/.test(textOf(box)) && !/Deleted for good/.test(textOf(box)), "the review says it goes to the Trash");
+  ok(textOf(box).includes(libs.contents[0]) && textOf(box).includes(libs.used_by), "the review names the packages and who uses them");
+  ok(selection.targets().length === 1 && selection.targets()[0].rule_id === "python-packages-copy", "only that download is chosen");
+  button(box, "Cancel").click();
+  await until(() => !overlay() && !selection.size, "the earlier selection coming back");
+
+  const config = store.state.config;
+  store.set({ config: { ...config, reference_roots: [libs.path] } }, "config");
+  ok(!find(view, "Clean libs") && find(view, /^Clean models/), "a folder protected since the scan loses its Clean button");
+  store.set({ config }, "config");
+  store.set({ scanning: true }, "progress");
+  find(view, "Clean libs").click();
+  ok(!overlay() && !selection.size && /Wait for the scan/.test(textOf(byId("toasts"))), "Clean during a scan says why nothing happens");
+  store.set({ scanning: false }, "progress");
+  const { gone } = store.state;
+  const inside = () => Number(/([\d.]+) \w+ inside can be/.exec(textOf(view))[1]);
+  const before = inside();
+  store.set({ gone: new Set([...gone, libs.node_id]) }, "gone");
+  ok(/Cleaned/.test(textOf(view)) && !find(view, "Clean libs") && inside() !== before, "a cleaned download is no longer offered or counted");
+  ok(/Some of it was cleaned/.test(textOf(view)), "the folder around it says part of it is gone");
+  const model = downloads.find((finding) => finding !== libs);
+  store.set({ gone: new Set([...gone, model.node_id]) }, "gone");
+  const around = view.querySelectorAll(".folders-row").find((el) => el.querySelector(".folders-name").textContent === "models");
+  ok(/Cleaned/.test(textOf(around)) && !/downloaded again/.test(textOf(around)), "a folder that only held a cleaned download is cleaned too");
+  store.set({ gone }, "gone");
+
+  const cache = store.state.findings.find((finding) => finding.tier === "low" && selection.canSelect(finding.node_id));
+  selection.replace([libs.node_id, cache.node_id]);
+  button(byId("selection-host"), "Review and clean").click();
+  const mixed = await sheet("mixed review");
+  ok(/moves to the Trash, the rest is deleted for good/.test(textOf(mixed)), "a mixed review says which is which");
+  button(mixed, "Cancel").click();
+  await until(() => !overlay(), "the review closed");
+  selection.clear();
 });
 
 // 2.1: window.prompt before #delete, and the exact delete_targets argument
@@ -834,8 +885,22 @@ await part("history", async () => {
   const text = textOf(view);
   ok(/Cleaned/.test(text) && /Moved .* to the Trash/.test(text) && /Quarantined/.test(text), "cleanups, Trash and quarantine share one timeline");
   ok(/Receipts are a record\. They cannot undo a cleaning/.test(text), "a receipt is not presented as undo");
+  const made_up = { path: "/Users/you/lab/models--a--b", rule_id: "hf-model-copy", size: 5e8 };
+  const { receipt_id: id } = await commands.delete_targets({ targets: [made_up] });
+  go("overview");
+  go("history");
+  await until(() => /Only what went to the Trash can be put back/.test(textOf(view)), "the new receipt");
+  view.querySelectorAll(".row").find((el) => /models--a--b/.test(textOf(el))).click();
+  const receipt = await sheet("receipt");
+  ok(/Moved to the Trash\. Put it back/.test(textOf(receipt)), "a receipt says what is in the Trash");
+  button(receipt, /^Delete receipt/).click();
+  const forget = await until(() => { const el = overlay(); return el && /Delete this receipt/.test(textOf(el)) && el; }, "delete question");
+  ok(/may need to download them again/.test(textOf(forget)), "deleting it warns that the list of contents goes too");
+  button(forget, "Cancel").click();
+  await until(() => !overlay(), "the question closed");
   button(view, /^Clear receipts/).click();
   const ask = await sheet("clear question");
+  ok(id && /also deletes the lists of packages and models/.test(textOf(ask)), "clearing receipts warns about those lists");
   ok(/Quarantine and Trash records stay/.test(textOf(ask)) && !made("history_clear").length, "clearing receipts asks first and keeps recovery records");
   button(ask, "Clear receipts").click();
   await until(() => made("history_clear").length, "clear");

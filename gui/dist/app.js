@@ -19,6 +19,7 @@ import map from "./views/map.js";
 import { apps, developer, system } from "./views/cleanup.js";
 import { large, old } from "./views/files.js";
 import duplicates from "./views/duplicates.js";
+import folders from "./views/folders.js";
 import leftovers from "./views/leftovers.js";
 import planner from "./views/planner.js";
 import history from "./views/history.js";
@@ -27,7 +28,7 @@ import { openClean } from "./flows/clean.js";
 import { ensureAccess, openOnboarding } from "./flows/onboarding.js";
 import { checkForUpdate, initUpdates } from "./flows/update.js";
 
-const VIEWS = new Map([overview, map, apps, developer, system, large, old, duplicates, leftovers, planner, history, settings].map((view) => [view.id, view]));
+const VIEWS = new Map([overview, map, apps, developer, system, folders, large, old, duplicates, leftovers, planner, history, settings].map((view) => [view.id, view]));
 const host = document.getElementById("views");
 const mounted = new Map(); // id -> { view, root, missed:Set }
 let active = null;

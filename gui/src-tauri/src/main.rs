@@ -32,7 +32,9 @@ use std::sync::{Arc, Mutex};
 
 use cachereaper_core::access::{self, AccessState, SettingsPane};
 use cachereaper_core::config::{self, Config, ScanProfile, Theme};
+use cachereaper_core::folders::{big_folders, BigFolder};
 use cachereaper_core::guard::{home, is_within, Target};
+use cachereaper_core::mentions::Notes;
 use cachereaper_core::rules::{all_findings_excluding, marker_vocabulary};
 use cachereaper_core::{
     action_history, allowed_roots, analyze_ownership, analyze_projects, analyze_similar_media,
@@ -164,6 +166,7 @@ struct ScanPayload {
     intelligence: IntelligenceSummary,
     offload: OffloadStatus,
     insights: Vec<Insight>,
+    big_folders: Vec<BigFolder>,
     growth: Option<GrowthReport>,
     snapshot_saved: bool,
     change_monitoring: bool,
@@ -520,6 +523,9 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
     });
     let excluded_rules: std::collections::HashSet<String> = excluded_rules.into_iter().collect();
     let findings = all_findings_excluding(&tree, false, &excluded_rules);
+    let mut notes = Notes::default();
+    // Before `compact`: this reads the scanned tree by the scan's own ids.
+    let big_folders = big_folders(&tree, &findings, &mut notes);
     // From here on every node id is an index into the array the window receives.
     // Findings, insights and the snapshot the planner answers from all take
     // theirs from `compact`, so a plan can never point at a different folder.
@@ -529,7 +535,7 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
     let finding_payload = {
         let allowed = allowed_roots(&session.scanned_roots.lock().unwrap());
         let reference_roots = session.config.lock().unwrap().reference_roots.clone();
-        compact.finding_payload(&allowed, &reference_roots)
+        compact.finding_payload(&allowed, &reference_roots, &mut notes)
     };
     let (volume_capacity, volume_free) = volume_stats(&tree.root_path)
         .map(|(capacity, free)| (Some(capacity), Some(free)))
@@ -611,6 +617,7 @@ async fn scan_request(app: tauri::AppHandle, request: ScanRequest) -> Result<Sca
         intelligence,
         offload: OffloadStatus::current(),
         insights,
+        big_folders,
         growth,
         snapshot_saved,
         change_monitoring,
@@ -857,11 +864,18 @@ fn delete_targets(
         .collect();
 
     // Every target is re-validated inside the core; nothing here can bypass it.
-    let result = purge_reporting(&targets, &allowed, &reference_roots, dry_run, || {
-        if let Some(running) = &running {
-            running.progress();
-        }
-    });
+    let result = purge_reporting(
+        &targets,
+        &allowed,
+        &reference_roots,
+        dry_run,
+        &trash::move_to_trash,
+        || {
+            if let Some(running) = &running {
+                running.progress();
+            }
+        },
+    );
     if result.removed > 0 && !dry_run {
         *session.duplicate_evidence.lock().unwrap() = None;
         *session.insight_snapshot.lock().unwrap() = None;

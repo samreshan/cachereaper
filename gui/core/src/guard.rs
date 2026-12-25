@@ -115,7 +115,76 @@ pub fn path_is_protected(path: &Path) -> String {
     if path == home() || path == Path::new("/") {
         return "refusing home/root".to_string();
     }
+    if chat_history(path, &home()) {
+        return "chat history".to_string();
+    }
     String::new()
+}
+
+/// Conversations with an assistant exist nowhere else, so no rule may touch them.
+pub fn chat_history(path: &Path, home: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(home) else {
+        return false;
+    };
+    let parts = components(rel);
+    let part = |i: usize| parts.get(i).map_or("", String::as_str);
+    matches!(
+        (part(0), part(1)),
+        (".claude", "projects") | (".codex", "sessions")
+    ) || (part(0) == ".gemini" && part(2) == "conversations")
+}
+
+/// The conversation folders that exist here.
+pub fn chat_history_folders(home: &Path) -> Vec<PathBuf> {
+    let mut out = vec![
+        home.join(".claude").join("projects"),
+        home.join(".codex").join("sessions"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(home.join(".gemini")) {
+        out.extend(entries.flatten().map(|e| e.path().join("conversations")));
+    }
+    // one that cannot be looked at is still protected by its name
+    out.retain(|path| !matches!(path.try_exists(), Ok(false)));
+    out
+}
+
+/// `canonicalize`, but one answer for a folder macOS has under two paths: all of
+/// `/Users` is also under `/System/Volumes/Data`, and neither is a link.
+pub(crate) fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    #[cfg(target_os = "macos")]
+    if let Ok(rest) = real.strip_prefix("/System/Volumes/Data") {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| std::fs::metadata(path).map(|md| (md.dev(), md.ino())).ok();
+        let short = Path::new("/").join(rest);
+        if id(&short).is_some_and(|short| Some(short) == id(&real)) {
+            return Ok(short);
+        }
+    }
+    Ok(real)
+}
+
+/// `chat_history` and the folders above it, by where the path really leads: a
+/// Mac disk opens `.Claude` as `.claude`, and `.claude` may be a link.
+pub fn why_chat_history(path: &Path, home: &Path) -> &'static str {
+    let folders = chat_history_folders(home);
+    let real = canonicalize_with_missing_tail(path);
+    let any = |test: fn(&Path, &Path) -> bool| {
+        folders.iter().any(|kept| {
+            test(path, kept)
+                || match (&real, resolve(kept)) {
+                    (Some(real), Ok(kept)) => test(real, &kept),
+                    _ => false,
+                }
+        })
+    };
+    if chat_history(path, home) || any(is_within) {
+        "chat history"
+    } else if any(|path, kept| is_within(kept, path)) {
+        "holds chat history"
+    } else {
+        ""
+    }
 }
 
 pub fn is_within(path: &Path, root: &Path) -> bool {
@@ -149,7 +218,7 @@ fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
     let mut cursor = path;
     let mut missing = Vec::new();
     loop {
-        if let Ok(mut canonical) = cursor.canonicalize() {
+        if let Ok(mut canonical) = resolve(cursor) {
             for component in missing.iter().rev() {
                 canonical.push(component);
             }
@@ -235,6 +304,10 @@ pub(crate) fn validate_location_in(
         Ok(md) if md.file_type().is_symlink() => return "symlink".to_string(),
         Ok(_) => {}
     }
+    let chat = why_chat_history(p, &at.home);
+    if !chat.is_empty() {
+        return chat.to_string();
+    }
     if proven.is_some_and(|rule| rule.system) {
         return SYSTEM_RULE_REFUSAL.to_string();
     }
@@ -292,6 +365,49 @@ mod tests {
             "guard diverged from tests/guard_vectors.json:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reference_roots_are_found_under_any_spelling() {
+        let project = crate::downloads::tests::Project::new();
+        let kept = project.path("Archive");
+        std::fs::create_dir_all(kept.join("app")).unwrap();
+        std::fs::create_dir_all(project.path("Archive2")).unwrap();
+        let roots = [kept.clone()];
+        let mut twin = std::ffi::OsString::from("/System/Volumes/Data");
+        twin.push(&kept);
+        for path in [kept.clone(), project.path("ARCHIVE"), twin.into()] {
+            let found = matching_reference_root(&path.join("app"), &roots);
+            assert_eq!(found, Some(&kept), "{path:?}");
+        }
+        assert!(matching_reference_root(&project.path("Archive2"), &roots).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chat_history_is_found_under_any_spelling() {
+        let project = crate::downloads::tests::Project::new();
+        let home = project.path("home");
+        for rel in ["dots/claude/projects/a/x", ".codex/sessions/2026/x"] {
+            std::fs::create_dir_all(home.join(rel)).unwrap();
+        }
+        std::os::unix::fs::symlink("dots/claude", home.join(".claude")).unwrap();
+        for (rel, why) in [
+            (".claude/projects/a/x", "chat history"),
+            (".Claude/Projects/a/x", "chat history"),
+            ("dots/claude/projects/a", "chat history"),
+            (".CODEX/sessions/2026", "chat history"),
+            ("dots", "holds chat history"),
+            ("DOTS/claude", "holds chat history"),
+            (".Codex", "holds chat history"),
+            ("other", ""),
+        ] {
+            assert_eq!(why_chat_history(&home.join(rel), &home), why, "{rel}");
+            let mut twin = std::ffi::OsString::from("/System/Volumes/Data");
+            twin.push(home.join(rel));
+            assert_eq!(why_chat_history(Path::new(&twin), &home), why, "{twin:?}");
+        }
     }
 
     #[test]

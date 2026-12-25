@@ -24,6 +24,7 @@ export const RULE_INFO = Object.freeze({
   "macos-user-cache": [A, "App cache"],
   "google-updater-crx": [A, "Google update downloads"],
   "adobe-orphaned": [A, "Old Adobe support files"],
+  "claude-cache-noindex": [A, "Claude Desktop web cache"],
   "claude-vm-bundles": [A, "Claude Desktop VM images"],
   "app-cache-win": [A, "App web cache"],
   "app-code-cache-win": [A, "App code cache"],
@@ -68,9 +69,11 @@ export const RULE_INFO = Object.freeze({
   "pub-cache": [D, "Dart and Flutter packages"],
   "nuget-packages": [D, "NuGet packages"],
   "rustup-toolchains": [D, "Rust toolchains"],
+  "android-ndk": [D, "Android NDK versions"],
   "docker-modules": [D, "Docker Desktop modules"],
   "codex-runtimes": [D, "Codex runtimes"],
   "codex-packages": [D, "Codex packages"],
+  "codex-logs": [D, "Old Codex logs"],
   "codex-worktree": [D, "Finished Codex worktrees"],
   "claude-code-tmp": [D, "Claude Code scratch files"],
   "brag-work": [D, "Brag video working files"],
@@ -136,6 +139,9 @@ export const RULE_INFO = Object.freeze({
   "dist-dir": [D, "Dist folders"],
   "out-dir": [D, "Out folders"],
   "elm-stuff": [D, "Elm build output"],
+  "hf-model-copy": [D, "Hugging Face downloads in projects"],
+  "python-packages-copy": [D, "Python packages in projects"],
+  "worktree-node-modules": [D, "Node packages in agent worktrees"],
   "node-modules": [D, "Node packages"],
   "dotnet-obj": [D, ".NET build output"],
   "rust-target": [D, "Rust build output"],
@@ -263,6 +269,7 @@ export function findingName(finding) {
   const parts = path.split(/[\\/]/).filter(Boolean);
   const last = parts[parts.length - 1] || path;
   if (groupOf(finding?.rule_id) === A) return appNameFromPath(path) || last;
+  if (finding?.to_trash) return finding.rule_id === "hf-model-copy" ? finding.contents?.[0] || last : parts.slice(-2).join("/");
   if (PROJECT_DIRS.has(last) && parts.length > 1) return parts[parts.length - 2];
   return ruleTitle(finding?.rule_id, finding?.label);
 }

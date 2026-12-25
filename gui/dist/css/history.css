@@ -21,6 +21,7 @@
 .receipt-item:last-child { border-bottom: 0; }
 .receipt-item > div { flex: 1 1 auto; min-width: 0; }
 .receipt-item small { display: block; font-size: var(--text-sm); color: var(--ink-2); overflow-wrap: anywhere; }
+.receipt-contents { max-height: 180px; overflow: auto; white-space: pre-wrap; user-select: text; }
 .receipt-item > b { flex: none; margin-left: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .receipt .notice { margin-bottom: 14px; }
 .receipt .sheet-footer .btn-plain { margin-right: auto; }

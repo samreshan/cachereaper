@@ -89,6 +89,9 @@ pub fn generate_cleanup_plan(
 
     for insight in insights {
         match insight.kind {
+            InsightKind::CacheArtifact if goes_to_trash(insight) => {
+                excluded.push(format!("{}: choose this one yourself", insight.id));
+            }
             InsightKind::CacheArtifact
                 if !insight
                     .permitted_actions
@@ -250,6 +253,15 @@ pub fn generate_cleanup_plan(
     }
 }
 
+/// A download that may be the user's own is never picked for them.
+fn goes_to_trash(insight: &Insight) -> bool {
+    insight
+        .evidence
+        .iter()
+        .filter(|evidence| evidence.key == "rule-id")
+        .any(|evidence| crate::proven::rule(&evidence.value).is_some_and(|rule| rule.trash))
+}
+
 fn action_for_cache(insight: &Insight) -> PlanAction {
     PlanAction {
         id: format!("{}-purge", insight.id),
@@ -400,5 +412,34 @@ mod tests {
         );
         assert_eq!(plan.actions[0].paths, vec!["/downloads/copy"]);
         assert_eq!(plan.immediate_reclaimable_bytes, 0);
+    }
+
+    #[test]
+    fn no_policy_picks_a_download_that_may_be_yours() {
+        let mut download = insight(
+            "copy",
+            InsightKind::CacheArtifact,
+            Risk::Medium,
+            90,
+            &["/project/lib"],
+            &[PermittedAction::PurgeCache],
+        );
+        download.evidence = vec![Evidence {
+            key: "rule-id".into(),
+            value: crate::downloads::PACKAGES.into(),
+        }];
+        for policy in [
+            PlanPolicy::Safest,
+            PlanPolicy::Balanced,
+            PlanPolicy::Maximum,
+        ] {
+            let plan =
+                generate_cleanup_plan("scan", 50, policy, std::slice::from_ref(&download), &[]);
+            assert!(plan.actions.is_empty());
+            assert_eq!(
+                plan.excluded_alternatives,
+                ["copy: choose this one yourself"]
+            );
+        }
     }
 }

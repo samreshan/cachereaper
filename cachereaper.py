@@ -20,6 +20,11 @@ No third-party dependencies. Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import base64
+import collections
+import csv
+import hashlib
+import io
 import json
 import os
 import re
@@ -28,6 +33,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -149,6 +155,10 @@ STATIC_RULES = [
     S("codex-packages", "medium", ".codex/packages", "codex packages", "re-downloaded by codex"),
     S("claude-vm-bundles", "medium", "Library/Application Support/Claude/vm_bundles",
       "Claude Desktop VM images", "re-downloaded on demand (large)", os="macos"),
+    # Claude Desktop moved its HTTP cache here, out of reach of app-cache below.
+    S("claude-cache-noindex", "medium", "Library/Application Support/Claude/Cache.noindex",
+      "Claude Desktop web cache", "rebuilt on launch", os="macos",
+      warn="quit Claude first; it writes here while it runs"),
     S("antigravity-backup", "medium", ".gemini/antigravity-backup", "stale Antigravity IDE backup", "n/a"),
     S("vscode-vsix", "low", "Library/Application Support/Code/CachedExtensionVSIXs",
       "VS Code extension installers (already installed)", "n/a", os="macos"),
@@ -260,6 +270,10 @@ STATIC_RULES = [
       "rustup toolchain install <ver>", warn="prefer `rustup toolchain uninstall <old>` to keep the active one"),
     S("docker-modules", "high", ".docker/modules", "Docker Desktop modules",
       "reinstalled by Docker Desktop", warn="only when Docker is not running"),
+
+    S("android-ndk", "medium", "Library/Android/sdk/ndk", "Android NDK versions",
+      'sdkmanager "ndk;<version>", or Android Studio on the next build that needs it',
+      children=True, os="macos"),
 
     # --- generic catch-alls (run last) -------------------------------------
     S("xdg-cache", "low", ".cache", "XDG cache entries", "app-specific", children=True),
@@ -386,6 +400,11 @@ TOOL_COMMANDS = [
     # one is not worth loosening it for.
     ("OneDrive", "quit OneDrive, then rm -rf ~/Library/Application\\ Support/OneDrive/settings/ListSync/cdn",
      "Microsoft Lists CDN cache; cachereaper will not delete under a OneDrive folder itself"),
+    # Only the logs OneDrive has finished with. The .keystore, .otc and .aodl
+    # files beside them are in use, and are not logs.
+    ("OneDrive", "quit OneDrive, then find ~/Library/Logs/OneDrive -type f "
+     "\\( -name '*.odlsent' -o -name '*.odlgz' \\) -delete",
+     "logs OneDrive has already sent or compressed"),
     ("Flutter", "flutter clean", "per-project"),
 ]
 
@@ -439,6 +458,53 @@ def is_within(path: Path, root: Path) -> bool:
         return False
 
 
+def _folded(path) -> tuple:
+    """The parts of the path this really is, without case. `realpath` keeps the
+    case it was given, and a Mac disk opens `.Claude` as `.claude`."""
+    return Path(_plain_name(_real(path))).parts
+
+
+def _plain_name(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _real(path) -> str:
+    """`realpath`, but one answer for a folder macOS has under two paths: all of
+    /Users is also under /System/Volumes/Data, and neither is a link."""
+    real, twin = os.path.realpath(path), "/System/Volumes/Data"
+    if real.casefold().startswith(twin.casefold() + "/"):
+        try:
+            if os.path.samefile(real, real[len(twin):]):
+                return real[len(twin):]
+        except OSError:
+            # what is missing or closed is judged by the folder it is in
+            return os.path.join(_real(os.path.dirname(real)), os.path.basename(real))
+    return real
+
+
+def _as_on_disk(folder: Path) -> Path:
+    """The real path in the spelling the disk has, where scripts name it."""
+    real = _real(folder)
+    if PLATFORM == "macos":
+        try:
+            import fcntl
+            fd = os.open(real, os.O_RDONLY)
+            try:
+                f_getpath = 50
+                real = os.fsdecode(fcntl.fcntl(fd, f_getpath, bytes(1024)).rstrip(b"\0"))
+            finally:
+                os.close(fd)
+        except (ImportError, OSError):
+            pass
+    return Path(real)
+
+
+def really_within(path, root) -> bool:
+    """`is_within`, whatever links or other spelling the two paths use."""
+    inner, outer = _folded(path), _folded(root)
+    return inner[:len(outer)] == outer
+
+
 def path_is_protected(path: Path) -> str:
     """Return a reason string if this path must never be touched."""
     parts = path.parts
@@ -451,6 +517,42 @@ def path_is_protected(path: Path) -> str:
         return "path too shallow"
     if path in (HOME, Path("/")):
         return "refusing home/root"
+    if chat_history(path):
+        return "chat history"
+    return ""
+
+
+def chat_history(path: Path) -> bool:
+    """Conversations with an assistant exist nowhere else, so no rule may touch them."""
+    if not is_within(path, HOME):
+        return False
+    parts = path.relative_to(HOME).parts
+    return (parts[:2] in ((".claude", "projects"), (".codex", "sessions"))
+            or (len(parts) > 2 and parts[0] == ".gemini" and parts[2] == "conversations"))
+
+
+def _may_exist(path: Path) -> bool:
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass  # one that cannot be looked at is still protected by its name
+    return True
+
+
+def why_chat_history(path: Path) -> str:
+    """`chat_history` and the folders above it, by where the path really leads."""
+    kept = [HOME / ".claude" / "projects", HOME / ".codex" / "sessions"]
+    try:
+        kept += [HOME / ".gemini" / name / "conversations" for name in os.listdir(HOME / ".gemini")]
+    except OSError:
+        pass
+    kept = [folder for folder in kept if _may_exist(folder)]
+    if chat_history(path) or any(really_within(path, folder) for folder in kept):
+        return "chat history"
+    if any(is_within(folder, path) or really_within(folder, path) for folder in kept):
+        return "holds chat history"
     return ""
 
 
@@ -672,6 +774,7 @@ def discover_projects(roots: list[Path], max_depth: int, progress, excluded_path
     out: list[Candidate] = []
     pending_git: list[tuple[Path, ArtifactRule]] = []
     seen_dirs = 0
+    around = Around()
 
     for root in roots:
         if not root.is_dir():
@@ -693,6 +796,13 @@ def discover_projects(roots: list[Path], max_depth: int, progress, excluded_path
             except OSError:
                 continue
             siblings = {e.name for e in entries}
+            download = PROVEN_BY_ID.get(download_rule(os.path.basename(d), siblings)) if depth else None
+            if download and download.applies_here() and not download.prove(Path(d), around):
+                out.append(Candidate(
+                    path=Path(d), rule_id=download.id, tier=download.tier, label=download.label,
+                    regen=download.regen, warn=download.warn, source="proven",
+                ))
+                continue
             for entry in entries:
                 try:
                     if not entry.is_dir(follow_symlinks=False):
@@ -732,6 +842,17 @@ def discover_projects(roots: list[Path], max_depth: int, progress, excluded_path
                     ))
                     continue
 
+                if name == ".claude":
+                    packages = PROVEN_BY_ID["worktree-node-modules"]
+                    for found in find_worktree_node_modules(path):
+                        if (_is_excluded(found, excluded_paths) or path_is_protected(found)
+                                or packages.prove(found)):
+                            continue
+                        out.append(Candidate(
+                            path=found, rule_id=packages.id, tier=packages.tier,
+                            label=packages.label, regen=packages.regen, warn=packages.warn,
+                            source="proven",
+                        ))
                 if name.startswith(".") and name not in HIDDEN_ARTIFACTS:
                     continue
                 if depth < max_depth:
@@ -835,6 +956,501 @@ def find_obsolete_extensions() -> list[Path]:
     return out
 
 
+# --- files another process has open -----------------------------------------
+#
+# lsof names a file however it likes: relative, through a symlink, or not at
+# all. So its names are never compared with ours. A file is its device and inode.
+
+LSOF = "/usr/sbin/lsof"
+
+
+def _lsof_output() -> str | None:
+    """Every open file this user may see, one field a line, or None."""
+    try:
+        res = subprocess.run([LSOF, "-w", "-n", "-P", "-F", "pfDin"], capture_output=True,
+                             text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def _parse_open_files(output: str) -> tuple[set, set]:
+    """(device, inode) of the files this process holds, and of everyone else's."""
+    mine: set = set()
+    others: set = set()
+    pid = device = None
+    for line in output.splitlines():
+        kind, value = line[:1], line[1:]
+        try:
+            if kind == "p":
+                pid, device = int(value), None
+            elif kind == "f":
+                device = None
+            elif kind == "D":
+                device = int(value, 16)
+            elif kind == "i" and device is not None:
+                (mine if pid == os.getpid() else others).add((device, int(value)))
+        except ValueError:
+            continue
+    return mine, others
+
+
+_UNSURE = "cannot check for open files"
+
+
+def _files_open_elsewhere(near: Path) -> set | None:
+    """Files other processes have open right now, or None if that is unknown.
+
+    This process holds the folder `near` open while it asks. If that is not in
+    the reply, lsof's numbers cannot be compared with ours, and "nothing is
+    open" would mean nothing.
+    """
+    try:
+        fd = os.open(near, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        output = _lsof_output()
+    finally:
+        os.close(fd)
+    if output is None:
+        return None
+    mine, others = _parse_open_files(output)
+    return others if (st.st_dev, st.st_ino) in mine else None
+
+
+def why_in_use(path: Path) -> str:
+    """"" when no other process has a file under `path` open, otherwise why not.
+
+    Asks lsof afresh: a proof runs again right before the delete, and an answer
+    kept from the scan would miss a file opened since.
+    """
+    return _why_open_under(path, _files_open_elsewhere(path))
+
+
+def _why_open_under(path: Path, others: set | None) -> str:
+    if others is None:
+        return _UNSURE
+    stack = [str(path)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for entry in it:
+                    est = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(est.st_mode):
+                        stack.append(entry.path)
+                    elif (est.st_dev, est.st_ino) in others:
+                        return "a file in it is open"
+        except OSError:
+            return _UNSURE
+    return ""
+
+
+# --- downloads that prove themselves -----------------------------------------
+#
+# A Hugging Face repo folder names every file after its hash, and pip writes the
+# hash of every file it installs into the package's RECORD. So these two can show
+# that nothing in them was changed or added, wherever they are. One file that is
+# not accounted for refuses the whole folder: it may be the only copy.
+#
+# That is not proof that anyone can download them again. A package built here
+# passes, and a model can be withdrawn. So these are never deleted from here: the
+# Mac app moves them to the Trash, and the command line only lists them.
+
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_BLOB = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_HF_NAME = re.compile(r"^(?:models|datasets|spaces)--.")
+_HF_FOLDERS = {"blobs", "refs", "snapshots", ".no_exist", "trees"}
+_NOT_DOWNLOADED = "a download does not have this file"
+_CHANGED = "a file does not match its checksum"
+_UNREADABLE = "cannot read it"
+_LIVE_PYTHON = {"site-packages", "dist-packages", "_vendor"}
+LINK_SEARCH_LIMIT = 500_000
+
+
+def download_rule(name: str, inside) -> str:
+    """The rule that may claim a folder with this name and these entries, or ""."""
+    if _HF_NAME.match(name) and "blobs" in inside:
+        return "hf-model-copy"
+    if any(entry.endswith(".dist-info") for entry in inside):
+        return "python-packages-copy"
+    return ""
+
+
+def _files_under(root: Path):
+    """(relative parts, lstat) of everything in `root` that is not a folder, sorted."""
+    out = []
+    stack = [(str(root), ())]
+    while stack:
+        folder, parts = stack.pop()
+        with os.scandir(folder) as it:
+            for entry in it:
+                st = entry.stat(follow_symlinks=False)
+                rel = parts + (entry.name,)
+                if stat.S_ISDIR(st.st_mode):
+                    stack.append((entry.path, rel))
+                else:
+                    out.append((rel, st))
+    return sorted(out, key=lambda item: item[0])
+
+
+def _digest(path: Path, algorithm: str, start: bytes = b""):
+    digest = hashlib.new(algorithm, start)
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest
+
+
+def hf_layout(path: Path) -> str:
+    if not _HF_NAME.match(path.name) or not all(map(_is_real_dir, (path, path / "blobs"))):
+        return "not a Hugging Face download"
+    versions = 0
+    try:
+        for rel, st in _files_under(path):
+            regular = stat.S_ISREG(st.st_mode)
+            if rel[-1] == ".DS_Store" and regular:
+                continue
+            top, file = rel[0], path.joinpath(*rel)
+            if top == "blobs" and len(rel) == 2:
+                if rel[1].endswith(".incomplete"):
+                    return "the download is not finished"
+                if stat.S_ISLNK(st.st_mode):
+                    return "its files are shared with other models"
+                known = regular and _BLOB.match(rel[1])
+            elif top == "snapshots" and len(rel) > 2:
+                known = _COMMIT.match(rel[1]) and stat.S_ISLNK(st.st_mode) and _links_to_blob(path, file)
+                versions += 1
+            elif top == "refs" and len(rel) > 1:
+                known = regular and st.st_size < 100 and _COMMIT.match(_text(file).strip())
+            elif top == ".no_exist" and len(rel) > 2:
+                known = regular and st.st_size == 0
+            elif top == "trees" and len(rel) == 2:
+                known = (regular and rel[1].endswith(".json") and _COMMIT.match(rel[1][:-5])
+                         and _is_json_document(_text(file)))
+            else:
+                known = False
+            if not known:
+                return _NOT_DOWNLOADED
+    except OSError:
+        return _UNREADABLE
+    return "" if versions else "has no downloaded version"
+
+
+def _is_json_document(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), (list, dict))
+    except ValueError:
+        return False
+
+
+def _text(path: Path) -> str:
+    return path.read_bytes().decode("utf-8", "replace")
+
+
+def _links_to_blob(repo: Path, link: Path) -> bool:
+    target = Path(os.path.normpath(link.parent / os.readlink(link)))
+    return target.parent == repo / "blobs" and target.is_file()
+
+
+def hf_contents(path: Path) -> str:
+    try:
+        for blob in sorted((path / "blobs").iterdir()):
+            if blob.name == ".DS_Store":
+                continue
+            if len(blob.name) == 64:
+                digest = _digest(blob, "sha256")
+            else:
+                digest = _digest(blob, "sha1", b"blob %d\0" % blob.stat().st_size)
+            if digest.hexdigest() != blob.name:
+                return _CHANGED
+    except OSError:
+        return _UNREADABLE
+    return ""
+
+
+def _package_infos(path: Path) -> list[Path]:
+    # only the ones directly inside: setuptools carries packages of its own,
+    # which its own RECORD already covers
+    return [p for p in _child_dirs(path) if p.name.endswith(".dist-info")]
+
+
+def _package_records(path: Path) -> tuple[str, list[tuple[str, str]]]:
+    """(why not, [(file, "sha256" value or "")]) from every package's RECORD."""
+    outside = "a package lists a file outside the folder"
+    listed: list[tuple[str, str]] = []
+    for info in _package_infos(path):
+        own_record = f"{info.name}/RECORD"
+        try:
+            rows = [row for row in csv.reader(io.StringIO(_text(info / "RECORD"), newline="")) if row]
+        except (OSError, csv.Error):
+            rows = []
+        if not any(len(row) > 1 and row[1] for row in rows):
+            return "a package has no install record", []
+        if os.path.lexists(info / "direct_url.json"):
+            return "a package came from a folder or a link", []
+        try:
+            installer = _text(info / "INSTALLER").strip()
+        except OSError:
+            installer = ""
+        if installer not in ("pip", "uv"):
+            return "a package was not installed by pip or uv", []
+        for row in rows:
+            rel, value = row[0], row[1] if len(row) > 1 else ""
+            bytecode = rel.endswith(".pyc") and not value
+            parts = rel.split("/")
+            # pip records a command as if it were still where pip first built it
+            if len(parts) == 4 and parts[:3] == ["..", "..", "bin"]:
+                parts = parts[2:]
+            if any(part in ("", ".", "..") for part in parts):
+                if bytecode:
+                    continue  # rebuilt on import, and not in here anyway
+                return outside, []
+            rel = "/".join(parts)
+            if not value and (bytecode or rel == own_record):
+                listed.append((rel, ""))
+            elif value.startswith("sha256=") and len(value[len("sha256="):].rstrip("=")) == 43:
+                listed.append((rel, value[len("sha256="):].rstrip("=")))
+            else:
+                return "a package file has no checksum", []
+    return "", listed
+
+
+def _is_live_python(path: Path) -> bool:
+    if any(part in _LIVE_PYTHON or part.endswith((".app", ".framework")) for part in path.parts):
+        return True
+    return any(os.path.lexists(folder / marker) for folder in (path, *path.parents)
+               for marker in ("pyvenv.cfg", "conda-meta"))
+
+
+def packages_layout(path: Path) -> str:
+    if not _is_real_dir(path) or not _package_infos(path):
+        return "not a folder of installed packages"
+    if _is_live_python(path) or _is_live_python(Path(_real(path))):
+        return "part of a live Python installation"
+    why, listed = _package_records(path)
+    if why:
+        return why
+    names = {rel for rel, _ in listed}
+    seen = set()
+    try:
+        for parts, st in _files_under(path):
+            rel = "/".join(parts)
+            if stat.S_ISLNK(st.st_mode):
+                return "holds a link"
+            if stat.S_ISREG(st.st_mode):
+                if rel in names:
+                    seen.add(rel)
+                    continue
+                if parts[-1] == ".DS_Store" or rel == ".lock" or _source_of(parts) in names:
+                    continue
+            return "holds a file no package installed"
+    except OSError:
+        return _UNREADABLE
+    if any(value and rel not in seen for rel, value in listed):
+        return "a package file is missing"
+    return ""
+
+
+def _source_of(parts: tuple) -> str | None:
+    """a/__pycache__/b.cpython-312.pyc -> a/b.py"""
+    if len(parts) < 2 or parts[-2] != "__pycache__" or not parts[-1].endswith(".pyc"):
+        return None
+    return "/".join(parts[:-2] + (parts[-1].split(".")[0] + ".py",))
+
+
+def packages_contents(path: Path) -> str:
+    why, listed = _package_records(path)
+    if why:
+        return why
+    try:
+        for rel, value in listed:
+            if value:
+                digest = _digest(path / rel, "sha256").digest()
+                if base64.urlsafe_b64encode(digest).decode().rstrip("=") != value:
+                    return _CHANGED
+    except OSError:
+        return _UNREADABLE
+    return ""
+
+
+def _project_root(path: Path) -> Path:
+    """The repository `path` is in, or else the folder it is in."""
+    return _repository(path) or path.parent
+
+
+def _repository(path: Path) -> Path | None:
+    return next((folder for folder in path.parents if os.path.lexists(folder / ".git")), None)
+
+
+def _holds_home(root: Path) -> bool:
+    """Everything in home is not one project. Walking it would take long, and
+    would reach into folders macOS asks about."""
+    return really_within(HOME, root)
+
+
+class Around:
+    """What a scan needs to know about the world outside a folder, asked once."""
+
+    def __init__(self):
+        self._links: dict[Path, list | None] = {}
+        self._open: list = []
+
+    def open_files(self, near: Path) -> set | None:
+        if not self._open:
+            self._open.append(_files_open_elsewhere(near))
+        return self._open[0]
+
+    def links(self, root: Path) -> list[tuple[str, tuple, tuple]] | None:
+        """(link, where it really is, where it leads) for each working link in a project, or None if
+        that cannot be told."""
+        if root not in self._links:
+            self._links[root] = self._find_links(root)
+        return self._links[root]
+
+    @staticmethod
+    def _find_links(root: Path) -> list | None:
+        if _holds_home(root):
+            return None
+        found, seen = [], 0
+        stack = [str(root)]
+        while stack:
+            try:
+                folder = stack.pop()
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        seen += 1
+                        if seen > LINK_SEARCH_LIMIT:
+                            return None
+                        if entry.is_symlink():
+                            # a link that leads nowhere has nothing to lose
+                            if os.path.exists(entry.path):
+                                found.append((entry.path, (*_folded(folder), _plain_name(entry.name)),
+                                              _folded(entry.path)))
+                        elif entry.is_dir(follow_symlinks=False) and entry.name != ".git":
+                            stack.append(entry.path)
+            except OSError:
+                return None
+        return found
+
+    def link_into(self, path: Path) -> str | None:
+        """The first link into `path` from elsewhere in the project it is in, or in
+        one whose link `path` goes through; "" for none, None if that cannot be told."""
+        inside = _folded(path)
+        roots = [_project_root(Path(_real(path)))]
+        for part in (path, *path.parents):
+            repo = _repository(part) if part.is_symlink() else None
+            if repo:
+                roots.append(Path(_real(repo)))
+        for root in roots:
+            links = self.links(root)
+            if links is None:
+                return None
+            for link, place, target in links:
+                if target[:len(inside)] == inside and place[:len(inside)] != inside:
+                    return os.path.relpath(link, root)
+        return ""
+
+
+def _tracked(path: Path) -> str:
+    """"" when git keeps no file from `path`, a real path, otherwise why not."""
+    root = _project_root(path)
+    if not os.path.lexists(root / ".git"):
+        return ""
+    res = _git(root, "ls-files", "-z")
+    if res is None or res.returncode != 0:
+        return "git ls-files failed"
+
+    # A folder renamed only by case keeps its old name in git, and macOS opens it
+    # under both.
+    inside = _plain_name(path.relative_to(root).as_posix()) + "/"
+    return "git tracks files in it" if any(
+        _plain_name(name).startswith(inside) for name in res.stdout.split("\0")) else ""
+
+
+def _why_not_free(path: Path, around: Around) -> str:
+    # The project around it is found by walking up, and a link above the folder
+    # would hide that project.
+    real = Path(_real(path))
+    why = _tracked(real)
+    if why:
+        return why
+    link = around.link_into(path)
+    if link is None:
+        return "cannot check for links into it"
+    if link:
+        return "a link elsewhere in the project points into it"
+    # last, so that as little time as possible passes before the folder moves
+    return _why_open_under(real, around.open_files(real))
+
+
+def prove_hf_copy(path: Path, around: Around | None = None) -> str:
+    """The whole proof. A scan passes `around` and leaves the checksums for later."""
+    return (hf_layout(path) or ("" if around else hf_contents(path))
+            or _why_not_free(path, around or Around()))
+
+
+def prove_packages_copy(path: Path, around: Around | None = None) -> str:
+    return (packages_layout(path) or ("" if around else packages_contents(path))
+            or _why_not_free(path, around or Around()))
+
+
+# --- Codex desktop logs ----------------------------------------------------
+#
+# The Codex app logs to ~/Library/Logs/com.openai.codex/<year>/<month>/<day>/ and
+# keeps every day. A process that has run for days still writes to the day it
+# started, so the date alone proves nothing. Both signs are needed: nothing open
+# in the folder, and nothing written lately, for a logger that opens the file
+# only while it writes.
+
+CODEX_LOG_IDLE_DAYS = 2
+_CODEX_LOG_DAY = re.compile(r"^[0-9]{4}/[0-9]{2}/[0-9]{2}$")
+
+
+def _codex_log_root() -> Path:
+    return HOME / "Library" / "Logs" / "com.openai.codex"
+
+
+def prove_finished_codex_logs(path: Path) -> str:
+    return _why_codex_day_is_live(path) or why_in_use(path)
+
+
+def finished_codex_logs(paths: list[Path]) -> list[Path]:
+    """The scan's version of the proof: one look at the open files for all days."""
+    quiet = [path for path in paths if not _why_codex_day_is_live(path)]
+    others = _files_open_elsewhere(_codex_log_root()) if quiet else None
+    return [path for path in quiet if not _why_open_under(path, others)]
+
+
+def _why_codex_day_is_live(path: Path) -> str:
+    root = _codex_log_root()
+    if path.parent.parent.parent != root or not _CODEX_LOG_DAY.match("/".join(path.parts[-3:])):
+        return "not a dated Codex log folder"
+    if not all(_is_real_dir(p) for p in (root, path.parent.parent, path.parent, path)):
+        return "not a directory"
+    try:
+        with os.scandir(path) as it:
+            logs = [e.name.endswith(".log") and e.is_file(follow_symlinks=False) for e in it]
+    except OSError:
+        return "cannot read it"
+    if not logs:
+        return "holds no logs"
+    if not all(logs):
+        return "holds something that is not a log"
+    if _touched_since(path, time.time() - CODEX_LOG_IDLE_DAYS * 86400):
+        return f"written to within {CODEX_LOG_IDLE_DAYS} days"
+    return ""
+
+
+def find_codex_logs() -> list[Path]:
+    root = _codex_log_root()
+    if not _is_real_dir(root):
+        return []
+    return [day for year in _child_dirs(root) for month in _child_dirs(year)
+            for day in _child_dirs(month)]
+
+
 # --- Claude Code session temp folders ---------------------------------------
 #
 # Claude Code keeps each session's scratchpad and background-task output under
@@ -908,6 +1524,45 @@ def find_claude_sessions() -> list[Path]:
             if UUID_RE.match(session.name)]
 
 
+# --- packages installed in agent worktrees ----------------------------------
+#
+# Claude Code checks out linked worktrees in <repo>/.claude/worktrees/<name>, and
+# each installs its own node_modules. The project walk stays out of hidden
+# folders, .claude above all, so it looks at this one path in them and no more.
+
+NODE_LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+                  "bun.lock", "bun.lockb")
+
+
+def prove_worktree_node_modules(path: Path) -> str:
+    worktree = path.parent
+    folder = worktree.parent
+    if (path.name, folder.name, folder.parent.name) != ("node_modules", "worktrees", ".claude"):
+        return "not the node_modules of a .claude/worktrees checkout"
+    if not all(_is_real_dir(p) for p in (folder.parent, folder, worktree, path)):
+        return "not a directory"
+    if _worktree_main(worktree) is None:
+        return "not a linked git worktree"
+    if not (worktree / "package.json").is_file():
+        return "no package.json beside it"
+    if not any((worktree / name).is_file() for name in NODE_LOCKFILES):
+        return "no lockfile beside it"
+    tracked = _git(worktree, "ls-files", "--", "node_modules")
+    if tracked is None or tracked.returncode != 0:
+        return "git ls-files failed"
+    if tracked.stdout.strip():
+        return "git tracks files in it"
+    return ""
+
+
+def find_worktree_node_modules(dot_claude: Path) -> list[Path]:
+    folder = dot_claude / "worktrees"
+    if not _is_real_dir(folder):
+        return []
+    return [worktree / "node_modules" for worktree in _child_dirs(folder)
+            if _is_real_dir(worktree / "node_modules")]
+
+
 # --- finished Codex worktrees ----------------------------------------------
 #
 # Codex runs each task in a linked git worktree under
@@ -921,7 +1576,7 @@ def _git(path: Path, *args: str):
     try:
         return subprocess.run(
             ["git", "--no-optional-locks", "-C", str(path), *args],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1108,11 +1763,13 @@ class ProvenRule:
     proof: str                    # what `prove` checks, in words, for the docs
     prove: object = field(repr=False, compare=False, default=None)
     find: object = field(repr=False, compare=False, default=None)    # None: found by the project walk
+    prove_all: object = field(repr=False, compare=False, default=None)  # a scan's shortcut: the paths that hold
     remove: object = field(repr=False, compare=False, default=None)  # None: removed like any other path
     dir_name: str = ""            # project-walk rules: the directory name to test
     warn: str = ""
     system: bool = False
     os: str = "any"
+    trash: bool = False           # found by its contents; only the app removes it, to the Trash
 
     def applies_here(self) -> bool:
         return self.os in ("any", PLATFORM)
@@ -1124,17 +1781,44 @@ PROVEN_RULES = [
       "n/a - the current version stays installed",
       "listed in the editor's extensions/.obsolete and not in its extensions.json",
       prove=prove_obsolete_extension, find=find_obsolete_extensions),
+    P("codex-logs", "low", "old Codex app logs", "n/a",
+      f"a <year>/<month>/<day> folder in ~/Library/Logs/com.openai.codex holding only .log "
+      f"files, none open and none written to for {CODEX_LOG_IDLE_DAYS} days",
+      prove=prove_finished_codex_logs, prove_all=finished_codex_logs, find=find_codex_logs,
+      os="macos"),
     P("claude-code-tmp", "medium", "Claude Code session scratch + tool output",
       "n/a - a session makes a new one when it runs",
       f"a session-id folder in /tmp/claude-<uid>/<project>/ that is yours and has had "
       f"nothing written to it for {CLAUDE_TMP_STALE_DAYS} days",
       prove=prove_stale_claude_session, find=find_claude_sessions, os="macos",
       warn="a resumed session loses its scratchpad and old task output"),
+    # Named for the walk, but never reached by name: the walk claims any
+    # node_modules it meets, and only looks for these when it passes a .claude.
+    P("worktree-node-modules", "medium", "npm packages in agent worktrees",
+      "npm install / bun install in the worktree",
+      "node_modules in <repo>/.claude/worktrees/<name>, a linked git worktree with a "
+      "package.json and a lockfile, where git tracks nothing inside node_modules",
+      prove=prove_worktree_node_modules, dir_name="node_modules",
+      warn="an agent still working there needs them reinstalled"),
     P("brag-work", "medium", "brag video intermediates (frames, master)",
       "re-run /brag to render again",
       "the work/ folder of a brag-output* folder holding brag-plan.md and a finished .mp4; "
       "the finished video is never claimed",
       prove=prove_brag_work, dir_name="work"),
+    P("hf-model-copy", "medium", "Hugging Face downloads kept in a project",
+      "downloaded again by the script that uses it",
+      "a models--, datasets-- or spaces-- folder in which every file matches the checksum in "
+      "its name, nothing was added, git tracks nothing, nothing in the project links into it "
+      "and no program has it open",
+      prove=prove_hf_copy, trash=True, os="macos",
+      warn="a model can be withdrawn or need approval, so check that you can still get it"),
+    P("python-packages-copy", "medium", "Python packages installed into a folder",
+      "pip install --target again with the same versions",
+      "a pip install --target folder in which every file matches the checksum pip recorded, "
+      "nothing was added, git tracks nothing, nothing in the project links into it and no "
+      "program has it open; never a site-packages or a virtual environment",
+      prove=prove_packages_copy, trash=True, os="macos",
+      warn="a package you built yourself looks the same, so check that none of them is yours"),
     P("adobe-orphaned", "medium", "Adobe support folders for uninstalled versions",
       "reinstalling that version from Creative Cloud recreates it",
       "an `Adobe <product> <version>` folder whose version is not in /Applications, where a "
@@ -1171,11 +1855,13 @@ def discover_proven(include_system: bool, excluded_paths=()) -> list[Candidate]:
             continue
         if rule.system and not include_system:
             continue
-        for path in rule.find():
-            if _is_excluded(path, excluded_paths) or path_is_protected(path):
-                continue
-            if rule.prove(path):
-                continue
+        paths = [path for path in rule.find()
+                 if not _is_excluded(path, excluded_paths) and not path_is_protected(path)]
+        if rule.prove_all is not None:
+            paths = rule.prove_all(paths)
+        else:
+            paths = [path for path in paths if not rule.prove(path)]
+        for path in paths:
             out.append(Candidate(
                 path=path, rule_id=rule.id, tier=rule.tier, label=rule.label,
                 regen=rule.regen, warn=rule.warn, source="proven",
@@ -1569,20 +2255,9 @@ def choose(cands: list[Candidate], args):
 
 def matching_reference_root(path: Path, reference_roots: list[Path]) -> Path | None:
     """Return an immutable boundary overlapping a proposed mutation."""
-    try:
-        resolved_path = path.resolve(strict=False)
-    except OSError:
-        resolved_path = None
     for root in reference_roots:
-        if is_within(path, root) or is_within(root, path):
-            return root
-        try:
-            resolved_root = root.resolve(strict=False)
-        except OSError:
-            continue
-        if resolved_path is not None and (
-            is_within(resolved_path, resolved_root) or is_within(resolved_root, resolved_path)
-        ):
+        if (is_within(path, root) or is_within(root, path)
+                or really_within(path, root) or really_within(root, path)):
             return root
     return None
 
@@ -1608,8 +2283,13 @@ def validate_for_delete(cand: Candidate, allowed_roots: list[Path],
         return "already gone"
     if cand.tier == "high" and not os.access(p, os.W_OK):
         return "not writable (needs sudo?)"
+    chat = why_chat_history(p)
+    if chat:
+        return chat
     proven = PROVEN_BY_ID.get(cand.rule_id)
     if proven is not None:
+        if proven.trash:
+            return "clean it in the Mac app, which moves it to the Trash"
         why = proven.prove(p)
         if why:
             return f"no longer proven: {why}"
@@ -1885,6 +2565,11 @@ def cmd_scan(args) -> int:
 
 def cmd_clean(args) -> int:
     cands = collect(args)
+    for_the_app = [x for x in cands if x.rule_id in PROVEN_BY_ID and PROVEN_BY_ID[x.rule_id].trash]
+    if for_the_app:
+        cands = [x for x in cands if x not in for_the_app]
+        print(f"{len(for_the_app)} downloads ({human(sum(x.size for x in for_the_app))}) are left out: "
+              "only the Mac app cleans them, by moving them to the Trash.")
     if not cands:
         print("Nothing to clean with the current filters.")
         return 0
@@ -1965,6 +2650,215 @@ def cmd_clean(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# explain: what a big folder is
+# ---------------------------------------------------------------------------
+#
+# Reads only. The labels follow the evidence in one fixed order, and anything it
+# does not settle is "keep". The app's Big Folders page answers the same way; see
+# gui/core/src/folders.rs.
+
+# Files people make or train. Found in a folder with no record of a download,
+# they are taken to be the only copy.
+OWN_WORK_SUFFIXES = (
+    ".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".gguf", ".h5", ".npz", ".npy", ".pkl",
+    ".tflite", ".model", ".csv", ".parquet", ".jsonl", ".arrow", ".tfrecord", ".db", ".sqlite",
+    ".wav", ".mp3", ".flac", ".m4a", ".mp4", ".mov", ".mkv", ".jpg", ".jpeg", ".png", ".heic",
+    ".psd", ".tif", ".tiff", ".raw", ".pdf", ".docx", ".xlsx", ".pptx", ".key", ".pages",
+)
+NOTE_SUFFIXES = (".md", ".txt", ".py", ".sh", ".toml", ".yml", ".yaml", ".json", ".cfg", ".ini",
+                 ".js", ".ts", ".rs", ".go", ".ipynb")
+NOTE_FILES_LIMIT = 5000
+NOTE_FOLDER_LIMIT = 500  # so that a data set of small text files cannot use up the first limit
+NOTE_SIZE_LIMIT = 1 << 20
+NOTES_SIZE_LIMIT = 64 << 20
+_URL_FILE = re.compile(r"https?://[^\s\"'<>()\[\]?#]*/([^\s\"'<>()\[\]/?#]+)(?![^\s\"'<>()\[\]?#])")
+_UNFINISHED = "Not every file was checked for mentions of it"
+
+
+def project_notes(root: Path) -> tuple[list[tuple[str, str]], bool]:
+    """([(path in the project, text)] of its scripts and notes, not its packages;
+    whether that is all of them). Folders near the top come first, and in each one
+    the data files come last."""
+    notes, whole, read = [], True, 0
+    if _holds_home(root):
+        return notes, False
+    folders = collections.deque([str(root)])
+    while folders:
+        try:
+            entries = sorted(os.scandir(folders.popleft()),
+                             key=lambda entry: (entry.name.endswith((".txt", ".json")), entry.name))
+        except OSError:
+            whole = False
+            continue
+        if any(entry.name.endswith(".dist-info") for entry in entries):
+            continue
+        here = 0
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if not entry.name.startswith(".") and entry.name != "node_modules":
+                        folders.append(entry.path)
+                elif entry.name.endswith(NOTE_SUFFIXES) and entry.is_file(follow_symlinks=False):
+                    size = entry.stat().st_size
+                    if size > NOTE_SIZE_LIMIT:
+                        continue
+                    if here == NOTE_FOLDER_LIMIT:
+                        whole = False
+                        continue
+                    if len(notes) == NOTE_FILES_LIMIT or read + size > NOTES_SIZE_LIMIT:
+                        return sorted(notes), False
+                    here, read = here + 1, read + size
+                    notes.append((Path(os.path.relpath(entry.path, root)).as_posix(),
+                                  _text(Path(entry.path))))
+            except OSError:
+                whole = False
+    return sorted(notes), whole
+
+
+def _spellings(root: Path, path: Path) -> list[str]:
+    """How a script in the project would name `path`. A model is named by the
+    cache folder it is in."""
+    folders = [path]
+    if _HF_NAME.match(path.name):
+        folders.append(path.parent)
+        if path.parent.name == "hub":
+            folders.append(path.parent.parent)
+    return [folder.relative_to(root).as_posix() for folder in folders
+            if folder != root and is_within(folder, root)]
+
+
+def mentions(notes: list, root: Path, path: Path) -> list[str]:
+    patterns = []
+    spellings = _spellings(root, path)
+    for rel in spellings:
+        name = re.escape(rel)
+        # one word alone, like "lib", says nothing unless it is written as a path
+        patterns.append(rf"(?<![\w.-]){name}(?![\w-])" if "/" in rel
+                        else rf"(?<![\w.-]){name}/|(?:\./|=){name}(?![\w-])")
+    if not patterns:
+        return []
+    found = re.compile("|".join(patterns))
+    inside = path.relative_to(root).as_posix() + "/"
+    return [name for name, text in notes if not name.startswith(inside)
+            and any(rel in text for rel in spellings) and found.search(text)]
+
+
+def _describe_mentions(found: list[str]) -> str:
+    if not found:
+        return ""
+    return (f"1 file in this project uses it: {found[0]}" if len(found) == 1
+            else f"{len(found)} files in this project use it, such as {found[0]}")
+
+
+def explain(path: Path, reached: Path, around: Around, notes: list, whole: bool) -> tuple[str, list[str], int]:
+    """(label, reasons, bytes) for one folder, given by its real path and by the
+    one it was reached through. The first evidence that applies wins. `notes` and
+    `whole` are from `project_notes`."""
+    root = _project_root(path)
+    try:
+        files = _files_under(path)
+    except OSError:
+        return "Not sure, keep", ["Part of it cannot be read"], 0
+    size = sum(on_disk_size(st) for _, st in files)
+    others = around.open_files(path)
+    link = around.link_into(reached)
+    unchecked = [text for text, unknown in (("Not checked for open files", others is None),
+                                            ("Not checked for links into it", link is None)) if unknown]
+
+    if why_chat_history(path):
+        return "Irreplaceable", ["Your chat history"], size
+    tracked = _tracked(path)
+    if tracked == "git tracks files in it":
+        return "Irreplaceable", ["Git keeps files from it"], size
+    if others and any((st.st_dev, st.st_ino) in others for _, st in files):
+        return "In use", ["A program has a file in it open"], size
+    if link:
+        return "In use", [f"{link} links into it"], size
+    if tracked:
+        unchecked.append("Not checked for files git keeps")
+
+    used = _describe_mentions(mentions(notes, root, path)) or ("" if whole else _UNFINISHED)
+    extra = [text for text in (*unchecked, used) if text]
+    try:
+        inside = os.listdir(path)
+    except OSError:
+        inside = []
+    rule = PROVEN_BY_ID.get(download_rule(path.name, inside))
+    refused = []
+    if rule is not None:
+        why = rule.prove(path)
+        if not why and rule.applies_here():
+            return "Can be downloaded again", ["Every file matches its checksum"] + extra, size
+        if why:
+            refused = [f"Looks like a download, but: {why}"]
+    # what a package brought along is not your work
+    packages = {rel[:i] for rel, _ in files for i, part in enumerate(rel)
+                if part.endswith(".dist-info") or part == "node_modules"}
+    own = sum(on_disk_size(st) for rel, st in files if rel[-1].lower().endswith(OWN_WORK_SUFFIXES)
+              and not any(rel[:i] in packages for i in range(len(rel))))
+    if own * 10 >= size > 0:
+        return "Probably made here", refused + [
+            f"Holds {human(own)} of models, data or media with no record of where they came from"] + extra, size
+    if any(".git" in rel for rel, _ in files):
+        return "Not sure, keep", refused + ["Holds a git repository"] + extra, size
+    if "pyvenv.cfg" in inside or "conda-meta" in inside:
+        return "Can be rebuilt", ["A Python environment, made from a list of packages"] + extra, size
+    try:
+        siblings = set(os.listdir(path.parent))
+    except OSError:
+        siblings = set()
+    build = match_artifact(path.name, siblings, path)
+    if build and (not build.need_gitignored or filter_gitignored([(path, build)])):
+        return "Can be rebuilt", ["Build output beside its project file"] + extra, size
+    names = {rel[-1] for rel, st in files if on_disk_size(st) * 10 >= size > 0}
+    for note, text in notes:
+        for name in _URL_FILE.findall(text) if "://" in text else ():
+            if name in names:
+                return "Maybe downloadable", [f"{note} has a link to a file called {name}"] + extra, size
+    return "Not sure, keep", (refused or ["Nothing shows what made it"]) + extra, size
+
+
+def _downloads_inside(path: Path) -> list[Path]:
+    found, stack = [], [path]
+    while stack:
+        folder = stack.pop()
+        try:
+            inside = os.listdir(folder)
+        except OSError:
+            continue
+        if "pyvenv.cfg" in inside or "conda-meta" in inside:
+            continue
+        if folder != path and download_rule(folder.name, inside):
+            found.append(folder)
+        else:
+            stack += _child_dirs(folder)
+    return found
+
+
+def cmd_explain(args) -> int:
+    folder = _absolute_lexical(args.folder)
+    if not _is_real_dir(folder):
+        raise ValueError(f"not a folder: {folder}")
+    typed, folder = folder, _as_on_disk(folder)
+    around, (notes, whole) = Around(), project_notes(_project_root(folder))
+    parts = _child_dirs(folder)
+    parts += [path for path in _downloads_inside(folder) if path not in parts]
+    rows = [(path, *explain(path, typed / path.relative_to(folder), around, notes, whole)) for path in parts] or [
+        (folder, *explain(folder, typed, around, notes, whole))]
+    rows = sorted((row for row in rows if row[3]), key=lambda row: -row[3])
+    print()
+    for path, label, reasons, size in rows[:args.top]:
+        name = path.relative_to(folder).as_posix() if path != folder else folder.name
+        print(f"  {human(size):>8}  {BOLD(label.ljust(24))} {name}")
+        for reason in reasons[:3]:
+            print(DIM(f"            {reason}"))
+    if len(rows) > args.top:
+        print(DIM(f"\n  and {len(rows) - args.top} smaller"))
+    print(DIM("\n  Nothing was changed. Downloads can be moved to the Trash in the Mac app.\n"))
+    return 0
+
+
 def rules_document() -> dict:
     """The rule tables as plain data.
 
@@ -2003,16 +2897,61 @@ def rules_document() -> dict:
             {
                 "id": r.id, "tier": r.tier, "label": r.label, "regen": r.regen,
                 "proof": r.proof, "dir_name": r.dir_name, "warn": r.warn,
-                "system": r.system, "os": r.os,
+                "system": r.system, "os": r.os, "trash": r.trash,
             }
             for r in PROVEN_RULES
         ],
+        "own_work_suffixes": list(OWN_WORK_SUFFIXES),
     }
 
 
 def cmd_dump_rules(args) -> int:
     print(json.dumps(rules_document(), indent=2, sort_keys=False))
     return 0
+
+
+_RUNTIME_ID = re.compile(r"^[0-9A-Za-z-]+$")
+
+
+def parse_simulator_runtimes(text: str) -> list[tuple[str, str, int]]:
+    """(id, name, bytes) of each deletable runtime in `simctl runtime list -j`."""
+    try:
+        listing = json.loads(text)
+    except ValueError:
+        return []
+    out = []
+    for entry in listing.values() if isinstance(listing, dict) else ():
+        if not isinstance(entry, dict) or entry.get("deletable") is not True:
+            continue
+        ident, size = entry.get("identifier"), entry.get("sizeBytes")
+        # it is printed as part of a command to copy
+        if not isinstance(ident, str) or not _RUNTIME_ID.match(ident):
+            continue
+        platform = str(entry.get("platformIdentifier") or "runtime").rsplit(".", 1)[-1]
+        out.append((ident, f"{platform} {entry.get('version') or '?'}",
+                    size if isinstance(size, int) else 0))
+    return sorted(out, key=lambda item: -item[2])
+
+
+def simulator_runtimes() -> list[tuple[str, str, int]]:
+    """The runtimes installed here. Empty without Xcode, which has simctl.
+
+    simctl is run by its path: `xcrun` on a Mac with no developer tools opens a
+    dialog offering to install them.
+    """
+    if PLATFORM != "macos":
+        return []
+    try:
+        where = subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True,
+                               text=True, timeout=10)
+        simctl = Path(where.stdout.strip()) / "usr" / "bin" / "simctl"
+        if where.returncode != 0 or not simctl.is_file():
+            return []
+        res = subprocess.run([str(simctl), "runtime", "list", "-j"], capture_output=True,
+                             text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_simulator_runtimes(res.stdout) if res.returncode == 0 else []
 
 
 def cmd_tools(args) -> int:
@@ -2025,6 +2964,13 @@ def cmd_tools(args) -> int:
         print(line)
         if note:
             print(DIM(f"  {' ' * width}  {note}"))
+    runtimes = simulator_runtimes()
+    if runtimes:
+        print()
+        print(BOLD("Simulator runtimes installed here"))
+        for ident, name, size in runtimes:
+            print(f"  {human(size):>8}  {name}")
+            print(DIM(f"            xcrun simctl runtime delete {ident}"))
     print()
     # The rules for this machine only. Listing the Windows table on a Mac would
     # pad it out with three dozen rules that can never fire here.
@@ -2252,6 +3198,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_tools = sub.add_parser("tools", help="safer vendor commands + full rule list")
     p_tools.set_defaults(func=cmd_tools)
+
+    p_explain = sub.add_parser("explain", help="say what the parts of a big folder are, and why")
+    p_explain.add_argument("folder", metavar="FOLDER")
+    p_explain.add_argument("--top", type=int, default=20, help="parts shown, largest first (default 20)")
+    p_explain.set_defaults(func=cmd_explain)
 
     p_dump = sub.add_parser("dump-rules", help="print the rule tables as JSON (consumed by the GUI)")
     p_dump.set_defaults(func=cmd_dump_rules)

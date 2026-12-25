@@ -113,7 +113,7 @@ function run(ctx) {
       }
       const bytes = tree.sizeOf(id);
       rule.bytes += bytes;
-      rule.items.push({ id, bytes, path: tree.pathOf(id) });
+      rule.items.push({ id, bytes, path: tree.pathOf(id), finding });
     }
     return [...sections].map(([id, rules]) => {
       const rows = [...rules.values()].sort((a, b) => b.bytes - a.bytes);
@@ -128,6 +128,29 @@ function run(ctx) {
     trial = null;
     renderReview();
     if (!box.el.contains(document.activeElement)) box.el.focus({ preventScroll: true });
+  }
+
+  /** Bytes that will go to the Trash, which are not free until it is emptied. */
+  const toTrash = () => selection.ids().reduce((sum, id) => sum + (store.state.findingByNode.get(id)?.to_trash ? tree.sizeOf(id) : 0), 0);
+  const TRASH_NOTE = "The space is free once you empty the Trash.";
+  function whatHappens(bytes) {
+    const trash = toTrash();
+    if (!trash) return "Deleted for good, not moved to the Trash.";
+    if (trash >= bytes) return `Moved to the Trash. ${TRASH_NOTE}`;
+    return `${human(trash)} moves to the Trash, the rest is deleted for good.`;
+  }
+
+  const NAMES = 6;
+  /** A download is only known by what is in it, so that is always in view. */
+  function downloadRows(items) {
+    return items.map(({ id, path, finding }) => {
+      const contents = finding.contents || [];
+      const more = contents.length - NAMES;
+      return h("div", { class: "clean-download", oncontextmenu: (event) => ctx.contextMenu(event, { path }) },
+        h("div", { class: "clean-download-head" }, ui.pathText(path), items.length > 1 && keepButton(format.baseName(path), [id])),
+        contents.length > 0 && h("p", { dataset: { tip: more > 0 ? contents.join(", ") : "" } }, `Holds ${contents.slice(0, NAMES).join(", ")}${more > 0 ? ` and ${format.count(more)} more` : ""}.`),
+        finding.used_by && h("p", { class: "clean-download-used" }, `${finding.used_by}.${/^\d/.test(finding.used_by) ? ` ${/^1 /.test(finding.used_by) ? "It stops" : "They stop"} working until you download this again.` : ""}`));
+    });
   }
 
   const exact = (bytes) => `${format.count(bytes)} bytes`;
@@ -152,10 +175,11 @@ function run(ctx) {
   function ruleRow(rule) {
     const holder = h("div", { class: "clean-rule" });
     const back = howBack(rule.regen, rule.tier);
-    const open = expanded.has(rule.key);
-    const toggle = h("button", {
-      type: "button", class: "clean-rule-head", "aria-expanded": String(open),
-      onclick: () => {
+    const download = Boolean(rule.items[0].finding?.to_trash);
+    const open = !download && expanded.has(rule.key);
+    const toggle = h(download ? "div" : "button", {
+      type: download ? null : "button", class: "clean-rule-head", "aria-expanded": download ? null : String(open),
+      onclick: download ? null : () => {
         const on = !expanded.has(rule.key);
         if (on) expanded.add(rule.key); else expanded.delete(rule.key);
         toggle.setAttribute("aria-expanded", String(on));
@@ -163,13 +187,14 @@ function run(ctx) {
         else holder.querySelector(".clean-paths")?.remove();
       },
     },
-    icon("chevron-right", 12),
+    download ? icon("trash", 12) : icon("chevron-right", 12),
     h("span", { class: "clean-rule-text" },
       h("span", { class: "clean-rule-title" }, rule.ruleId ? rule.title : ui.pathText(rule.path), rule.items.length > 1 && h("span", { class: "clean-rule-count" }, plural(rule.items.length, "item"))),
       h("span", { class: "clean-rule-back" }, rule.ruleId ? [back.lead, back.text] : "No known way to get it back")),
     h("span", { class: "clean-rule-size tabular", dataset: { tip: exact(rule.bytes) } }, human(rule.bytes)));
     holder.append(h("div", { class: "clean-rule-line" }, toggle, keepButton(rule.title, rule.items.map((item) => item.id))));
     if (rule.warning) holder.append(h("p", { class: ["clean-warning", `clean-warning-${rule.tier}`] }, icon("warning", 14), h("span", null, sentence(rule.warning))));
+    if (download) holder.append(...downloadRows(rule.items));
     if (open) holder.append(pathRows(rule.items));
     return holder;
   }
@@ -199,7 +224,7 @@ function run(ctx) {
     const { bytes, count, high, unclassified } = selection.stats();
     const phrase = selection.requiredPhrase();
     const scroll = box.body.scrollTop;
-    head(`Clean ${human(bytes)}?`, `${plural(count, "item")}, ${exact(bytes)}. Deleted for good, not moved to the Trash.`);
+    head(`Clean ${human(bytes)}?`, `${plural(count, "item")}, ${exact(bytes)}. ${whatHappens(bytes)}`);
 
     fill(box.body,
       trial?.skipped.length > 0 && h("section", { class: "clean-section" },
@@ -248,7 +273,7 @@ function run(ctx) {
     trialButton.setBusy(true, "Testing");
     try {
       const result = await call("delete_targets", { targets, dryRun: true });
-      trial = { freed: result.freed, removed: result.removed, skipped: (result.skipped || []).map((line) => splitSkipped(line, targets)) };
+      trial = { freed: result.freed + (result.trashed || 0), removed: result.removed, skipped: (result.skipped || []).map((line) => splitSkipped(line, targets)) };
     } catch (error) {
       explain(error, "Could not run the test");
     }
@@ -271,6 +296,7 @@ function run(ctx) {
     if (!targets.length) return;
     const { bytes, count } = selection.stats();
 
+    const checking = toTrash() > 0; // before the selection is cleared
     stage = "cleaning";
     problem = null;
     box.setDismissible(false);
@@ -278,7 +304,7 @@ function run(ctx) {
     pinned.hidden = true;
     box.footer.hidden = true;
     fill(box.body, h("div", { class: "clean-working clean-fade", role: "status" },
-      ui.progressBar(null, "Cleaning"), h("p", null, `Checking and removing ${plural(count, "item")}. This can take a few minutes for big folders.`)));
+      ui.progressBar(null, "Cleaning"), h("p", null, `Checking and removing ${plural(count, "item")}. ${checking ? "Every downloaded file is checked first. " : ""}This can take a few minutes for big folders.`)));
     box.el.focus({ preventScroll: true });
     await painted();
 
@@ -319,6 +345,8 @@ function run(ctx) {
     for (const item of receipt?.items || []) {
       if (item.status === "skipped" && !seen.has(item.path)) lines.push({ path: item.path, reason: item.reason });
     }
+    const trashed = result.trashed || 0;
+    const total = result.freed + trashed;
     const items = lines.filter((row) => row.path).length;
     const change = receipt?.summary?.signed_free_space_change;
     const measured = change !== null && change !== undefined;
@@ -335,15 +363,16 @@ function run(ctx) {
       setTimeout(() => reaper.setMood("happy", { once: true }), REAP_MS);
     }
     box.el.removeAttribute("aria-labelledby");
-    box.el.setAttribute("aria-label", cleaned ? `${human(result.freed)} cleaned` : "Nothing was cleaned");
-    head(well ? `${human(result.freed)} laid to rest` : cleaned ? `${human(result.freed)} cleaned` : "Nothing was cleaned",
+    box.el.setAttribute("aria-label", cleaned ? `${human(total)} cleaned` : "Nothing was cleaned");
+    head(well ? `${human(total)} laid to rest` : cleaned ? `${human(total)} cleaned` : "Nothing was cleaned",
       cleaned ? (lines.length ? `${items ? plural(items, "item") : "Something"} ${items > 1 ? "were" : "was"} left alone.` : "Everything you chose was removed.") : "Your files are as they were.");
     fill(box.body, h("div", { class: "clean-fade" },
       result.audit_error && ui.notice({ tone: "error", text: `The receipt is not complete, so cleaning stopped: ${result.audit_error}` }),
       (cleaned || items > 0) && h("dl", { class: "clean-facts" },
         fact("Removed", plural(result.removed, "item")),
         items > 0 && fact("Skipped", plural(items, "item")),
-        cleaned && fact("Estimated size", human(result.freed), "From the scan"),
+        cleaned && result.freed > 0 && fact("Estimated size", human(result.freed), "From the scan"),
+        trashed > 0 && fact("In the Trash", human(trashed), "Free once you empty it"),
         cleaned && fact("Free space change", measured ? format.signed(change) : "Not measured", "Measured on the disk"),
         cleaned && freeAfter !== null && freeAfter !== undefined && fact("Free now", human(freeAfter))),
       cleaned && measured && Math.abs(change - result.freed) > Math.max(result.freed * 0.1, 50 * 1024 ** 2)

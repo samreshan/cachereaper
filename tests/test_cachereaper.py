@@ -1,13 +1,20 @@
 """Tests for cachereaper. Run: python3 -m unittest discover -s tests -v"""
 
+import base64
+import contextlib
+import csv
+import hashlib
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -79,8 +86,10 @@ class TestPathGuards(unittest.TestCase):
 class TestDeleteValidation(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.log_dir, cr.LOG_DIR = cr.LOG_DIR, self.tmp / ".cachereaper"
 
     def tearDown(self):
+        cr.LOG_DIR = self.log_dir
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_rejects_path_outside_allowed_roots(self):
@@ -385,6 +394,15 @@ class TestNewStaticRules(unittest.TestCase):
         self.assertEqual((rule.tier, rule.system, rule.os), ("low", False, "macos"))
         self.assertTrue(rule.glob.endswith("GoogleUpdater/crx_cache"))
 
+    def test_claude_and_ndk_are_offered_but_never_preselected(self):
+        claude, ndk = self.rule("claude-cache-noindex"), self.rule("android-ndk")
+        self.assertEqual(claude.glob, "Library/Application Support/Claude/Cache.noindex")
+        self.assertIn("quit Claude", claude.warn)
+        self.assertEqual(ndk.glob, "Library/Android/sdk/ndk")
+        self.assertTrue(ndk.children, "one item per version, so the one in use can stay")
+        for rule in (claude, ndk):
+            self.assertEqual((rule.tier, rule.system, rule.os), ("medium", False, "macos"))
+
     def test_static_globs_only_use_whole_component_wildcards(self):
         # The GUI's glob expander only understands `*` as an entire component;
         # `claude-*` would be looked up literally there and silently find nothing.
@@ -402,8 +420,14 @@ class TestNewStaticRules(unittest.TestCase):
     def test_onedrive_cache_stays_behind_the_cloud_guard(self):
         cdn = cr.HOME / "Library/Application Support/OneDrive/settings/ListSync/cdn"
         self.assertIn("cloud-sync", cr.path_is_protected(cdn))
+        self.assertIn("cloud-sync", cr.path_is_protected(cr.HOME / "Library/Logs/OneDrive/a.odlgz"))
         for rule in cr.STATIC_RULES:
             self.assertNotIn("OneDrive", rule.glob, rule.id)
+
+    def test_onedrive_log_command_names_only_finished_logs(self):
+        command = next(cmd for tool, cmd, _ in cr.TOOL_COMMANDS
+                       if tool == "OneDrive" and "Logs" in cmd)
+        self.assertEqual(re.findall(r"'([^']+)'", command), ["*.odlsent", "*.odlgz"])
 
 
 class ProvenRuleCase(unittest.TestCase):
@@ -550,7 +574,9 @@ class TestClaudeSessionTemp(ProvenRuleCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "git not installed")
-class TestCodexWorktrees(ProvenRuleCase):
+class WorktreeCase(ProvenRuleCase):
+    """A pushed repository with one linked worktree where Codex keeps them."""
+
     def git(self, cwd, *args):
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
@@ -576,6 +602,8 @@ class TestCodexWorktrees(ProvenRuleCase):
         self.git(self.main, "worktree", "add", "-q", "--detach", str(self.wt))
         write(self.wt / "node_modules" / "pkg" / "blob")
 
+
+class TestCodexWorktrees(WorktreeCase):
     def test_clean_pushed_worktree_is_claimed(self):
         self.assertEqual(self.found("codex-worktree"), {self.wt})
         self.assertEqual(cr.PROVEN_BY_ID["codex-worktree"].tier, "high")
@@ -621,6 +649,660 @@ class TestCodexWorktrees(ProvenRuleCase):
         self.assertEqual(removed, 0)
         self.assertIn("no longer proven", errors[0])
         self.assertEqual((self.wt / "app.py").read_text(), "print('late edit')\n")
+
+
+class TestOpenFiles(unittest.TestCase):
+    """A cleaner that compared lsof's paths with its own once matched nothing,
+    because one list was relative and the other absolute, and deleted logs that
+    were in use. Files are matched by device and inode, so no spelling matters."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.folder = self.tmp / "logs"
+        self.log = self.folder / "deep" / "app.log"
+        write(self.log, 0)
+        self.saved = cr._lsof_output
+
+    def tearDown(self):
+        cr._lsof_output = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def listing(self, *held, sentinel=True, name="n./app.log"):
+        """lsof -F pfDin output in which another process holds `held`."""
+        def entry(path):
+            st = path.stat()
+            return ["f3", f"D{st.st_dev:#x}", f"i{st.st_ino}", name]
+        lines = [f"p{os.getpid()}"] + (entry(self.folder) if sentinel else ["f1", "n/dev/null"])
+        lines.append(f"p{os.getpid() + 1}")
+        for path in held:
+            lines += entry(path)
+        return "\n".join(lines) + "\n"
+
+    @unittest.skipIf(os.name == "nt", "directories cannot be opened there")
+    def test_a_held_file_is_found_whatever_lsof_calls_it(self):
+        for name in ("n./app.log", "napp.log", "n/somewhere/else", "n"):
+            cr._lsof_output = lambda name=name: self.listing(self.log, name=name)
+            self.assertEqual(cr.why_in_use(self.folder), "a file in it is open", name)
+
+    @unittest.skipIf(os.name == "nt", "directories cannot be opened there")
+    def test_other_open_files_do_not_count(self):
+        other = self.tmp / "other.log"
+        write(other, 0)
+        cr._lsof_output = lambda: self.listing(other)
+        self.assertEqual(cr.why_in_use(self.folder), "")
+
+    @unittest.skipIf(os.name == "nt", "directories cannot be opened there")
+    def test_a_check_that_cannot_answer_counts_as_in_use(self):
+        # lsof failed, said nothing, or did not list the folder this process is
+        # holding open, which means its answer cannot be compared with ours
+        for output in (None, "", self.listing(sentinel=False)):
+            cr._lsof_output = lambda output=output: output
+            self.assertEqual(cr.why_in_use(self.folder), "cannot check for open files", output)
+
+    @unittest.skipUnless(cr.PLATFORM == "macos", "asks the real lsof")
+    def test_real_lsof_sees_through_relative_and_symlinked_paths(self):
+        self.assertEqual(cr.why_in_use(self.folder), "")
+        alias = self.tmp / "alias"
+        alias.symlink_to(self.folder, target_is_directory=True)
+        holders = [("deep/app.log", self.folder), (str(alias / "deep" / "app.log"), "/"),
+                   (str(self.log.resolve()), "/"), (str(self.log), "/")]
+        for spelling, cwd in holders:
+            with holding(spelling, cwd):
+                self.assertEqual(cr.why_in_use(self.folder), "a file in it is open", spelling)
+        self.assertEqual(cr.why_in_use(self.folder), "")
+
+
+class holding:
+    """Another process keeps `path`, opened by that very spelling, open."""
+
+    def __init__(self, path, cwd):
+        self.args = [sys.executable, "-c",
+                     "import sys\nf = open(sys.argv[1], 'a')\nprint('open', flush=True)\n"
+                     "sys.stdin.read()", str(path)]
+        self.cwd = str(cwd)
+
+    def __enter__(self):
+        self.proc = subprocess.Popen(self.args, cwd=self.cwd, text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        if self.proc.stdout.readline() != "open\n":
+            raise RuntimeError("the helper could not open the file")
+
+    def __exit__(self, *exc):
+        self.proc.communicate()
+
+
+@unittest.skipUnless(cr.PLATFORM == "macos", "a macOS rule")
+class TestCodexLogs(ProvenRuleCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.home / "Library" / "Logs" / "com.openai.codex"
+        self.old = self.root / "2026" / "01" / "05"
+        self.today = self.root / "2026" / "01" / "20"
+        self.log = self.old / "codex-desktop-1.log"
+        write(self.log)
+        write(self.today / "codex-desktop-2.log")
+        self.age()
+
+    def age(self):
+        TestClaudeSessionTemp.age(self.old, days=cr.CODEX_LOG_IDLE_DAYS + 1)
+
+    def test_claims_only_days_nothing_writes_to_any_more(self):
+        self.assertEqual(self.found("codex-logs"), {self.old})
+        self.assertEqual(cr.PROVEN_BY_ID["codex-logs"].tier, "low")
+
+    def test_an_open_log_protects_its_day(self):
+        with holding(self.log.name, self.old):
+            self.assertEqual(self.found("codex-logs"), set())
+        self.assertEqual(self.found("codex-logs"), {self.old})
+
+    def test_a_log_opened_after_the_scan_is_not_deleted(self):
+        cands = [c for c in cr.discover_proven(False) if c.rule_id == "codex-logs"]
+        self.assertEqual(len(cands), 1)
+        with holding(self.log.name, self.old):
+            _, removed, errors = cr.delete(cands, dry_run=False, allowed=[self.tmp])
+        self.assertEqual(removed, 0)
+        self.assertIn("no longer proven: a file in it is open", errors[0])
+        self.assertTrue(self.log.exists())
+        _, removed, errors = cr.delete(cands, dry_run=False, allowed=[self.tmp])
+        self.assertEqual((removed, errors), (1, []))
+        self.assertFalse(self.old.exists())
+        self.assertTrue(self.today.exists())
+
+    def test_without_an_answer_from_lsof_nothing_is_claimed(self):
+        saved, cr._lsof_output = cr._lsof_output, lambda: None
+        try:
+            self.assertEqual(self.found("codex-logs"), set())
+        finally:
+            cr._lsof_output = saved
+
+    def test_a_scan_asks_lsof_once_however_many_days_there_are(self):
+        for day in range(6, 16):
+            write(self.root / "2026" / "01" / f"{day:02}" / "a.log", 0)
+            TestClaudeSessionTemp.age(self.root / "2026" / "01" / f"{day:02}", days=30)
+        asked, real = [], cr._lsof_output
+        cr._lsof_output = lambda: asked.append(1) or real()
+        try:
+            with holding("a.log", self.root / "2026" / "01" / "09"):
+                found = self.found("codex-logs")
+        finally:
+            cr._lsof_output = real
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(len(found), 10)
+        self.assertNotIn(self.root / "2026" / "01" / "09", found)
+
+    def test_anything_but_logs_in_the_folder_blocks_the_claim(self):
+        write(self.old / "session.jsonl", 0)
+        self.age()
+        self.assertEqual(self.found("codex-logs"), set())
+
+    def test_only_dated_folders_with_logs_are_claimed(self):
+        self.log.rename(self.root / "2026" / "loose.log")
+        self.age()
+        self.assertEqual(self.found("codex-logs"), set(), "an empty day frees nothing")
+        write(self.root / "keep" / "01" / "05" / "a.log", 0)
+        TestClaudeSessionTemp.age(self.root / "keep", days=30)
+        self.assertEqual(self.found("codex-logs"), set())
+
+    def test_a_symlinked_folder_is_not_followed(self):
+        victim = self.tmp / "victim"
+        shutil.move(str(self.root), str(victim))
+        self.root.symlink_to(victim, target_is_directory=True)
+        self.assertEqual(self.found("codex-logs"), set())
+
+
+class TestAgentWorktreePackages(WorktreeCase):
+    """node_modules in <repo>/.claude/worktrees/<name>, which the project walk
+    does not otherwise enter."""
+
+    RULE = "worktree-node-modules"
+
+    def setUp(self):
+        super().setUp()
+        self.agent = self.main / ".claude" / "worktrees" / "feature"
+        self.git(self.main, "worktree", "add", "-q", "--detach", str(self.agent))
+        self.modules = self.agent / "node_modules"
+        write(self.modules / "pkg" / "blob")
+        (self.agent / "package.json").write_text("{}")
+        (self.agent / "package-lock.json").write_text("{}")
+
+    def claimed(self, excluded=()):
+        return {c.path: c for c in cr.discover_projects([self.tmp], 6, None, excluded)
+                if c.rule_id == self.RULE}
+
+    def test_packages_of_an_agent_worktree_are_claimed(self):
+        found = self.claimed()
+        self.assertEqual(set(found), {self.modules})
+        self.assertEqual(found[self.modules].tier, "medium")
+        self.assertEqual(self.claimed([self.agent]), {})
+
+    def test_a_worktree_named_like_a_cloud_folder_is_not_offered(self):
+        cloud = self.agent.with_name("mega-menu")
+        self.git(self.main, "worktree", "move", str(self.agent), str(cloud))
+        self.assertTrue((cloud / "node_modules").exists())
+        self.assertEqual(self.claimed(), {}, "the delete guard would refuse it")
+
+    def test_nothing_else_under_dot_claude_is_claimed(self):
+        write(self.main / ".claude" / "node_modules" / "x" / "blob")
+        write(self.agent / "target" / "blob")
+        (self.agent / "Cargo.toml").write_text("")
+        inside = [c.path for c in cr.discover_projects([self.tmp], 6, None)
+                  if ".claude" in c.path.parts]
+        self.assertEqual(inside, [self.modules])
+
+    def test_a_lockfile_and_package_json_are_both_needed(self):
+        for name in ("package.json", "package-lock.json"):
+            kept = (self.agent / name).read_text()
+            (self.agent / name).unlink()
+            self.assertEqual(self.claimed(), {}, name)
+            (self.agent / name).write_text(kept)
+        for name in cr.NODE_LOCKFILES:
+            (self.agent / "package-lock.json").unlink(missing_ok=True)
+            (self.agent / name).write_text("")
+            self.assertEqual(set(self.claimed()), {self.modules}, name)
+            (self.agent / name).unlink()
+
+    def test_a_tracked_file_inside_blocks_the_claim(self):
+        self.git(self.agent, "add", "-f", "node_modules/pkg/blob")
+        self.assertEqual(self.claimed(), {})
+
+    def test_a_folder_that_is_not_a_worktree_is_left_alone(self):
+        (self.agent / ".git").unlink()
+        self.assertEqual(self.claimed(), {})
+
+    def test_a_link_to_the_main_checkouts_packages_is_left_alone(self):
+        shared = self.main / "node_modules"
+        self.modules.rename(shared)
+        self.modules.symlink_to(shared, target_is_directory=True)
+        self.assertEqual(self.claimed(), {})
+
+    def test_a_file_committed_after_the_scan_blocks_the_delete(self):
+        cands = list(self.claimed().values())
+        self.git(self.agent, "add", "-f", "node_modules/pkg/blob")
+        _, removed, errors = cr.delete(cands, dry_run=False, allowed=[self.tmp])
+        self.assertEqual(removed, 0)
+        self.assertIn("git tracks files in it", errors[0])
+        self.git(self.agent, "rm", "-q", "--cached", "node_modules/pkg/blob")
+        _, removed, errors = cr.delete(cands, dry_run=False, allowed=[self.tmp])
+        self.assertEqual((removed, errors), (1, []))
+        self.assertTrue((self.agent / "package.json").exists())
+
+
+class TestChatHistoryIsNeverACache(ProvenRuleCase):
+    def test_no_rule_claims_a_conversation(self):
+        kept = [".claude/projects/-Users-me-app/6b217802.jsonl",
+                ".codex/sessions/2026/01/05/rollout.jsonl",
+                ".gemini/antigravity/conversations/1.pb"]
+        for name in kept:
+            write(self.home / name)
+            TestClaudeSessionTemp.age(self.home / name.split("/")[0], days=400)
+        cands = (cr.discover_static(False) + cr.discover_proven(False)
+                 + cr.discover_projects([self.home], 9, None))
+        for name in kept:
+            path = self.home / name
+            self.assertFalse([c.path for c in cands if c.path == path or c.path in path.parents], name)
+
+
+def b64sha(data):
+    return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+
+
+def put(path, data=b""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def install(target, name="pkg", version="1.0", installer=b"uv", files=None, command=None, pip=False):
+    """What `pip install --target` leaves: the files, and a RECORD of their hashes."""
+    info = f"{name}-{version}.dist-info"
+    files = dict(files or {f"{name}/__init__.py": b"x = 1\n", f"{name}/lib, one.so": b"\0" * 64})
+    files.update({f"{info}/METADATA": b"Name: x\n", f"{info}/INSTALLER": installer})
+    rows = []
+    for rel, data in files.items():
+        put(target / rel, data)
+        rows.append([rel, "sha256=" + b64sha(data), str(len(data))])
+    if command:
+        put(target / "bin" / command, b"#!python\n")
+        rows.append([("../../bin/" if pip else "bin/") + command, "sha256=" + b64sha(b"#!python\n"), "9"])
+    rows.append([f"{info}/RECORD", "", ""])
+    with open(target / info / "RECORD", "w", newline="", encoding="utf-8") as f:
+        csv.writer(f, lineterminator="\n").writerows(rows)
+    return target / info
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def download_model(hub, name="models--org--voice"):
+    """What huggingface_hub leaves for one repo."""
+    repo = hub / name
+    big, small = b"weights" * 50, b'{"a": 1}'
+    blobs = {hashlib.sha256(big).hexdigest(): ("model.pt", big),
+             hashlib.sha1(b"blob %d\0" % len(small) + small).hexdigest(): ("sub/config.json", small)}
+    for digest, (rel, data) in blobs.items():
+        put(repo / "blobs" / digest, data)
+        link = repo / "snapshots" / COMMIT / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(os.path.relpath(repo / "blobs" / digest, link.parent))
+    put(repo / "refs" / "main", COMMIT.encode())
+    put(repo / ".no_exist" / COMMIT / "extra.json")
+    put(repo / "trees" / f"{COMMIT}.json", b"[]")
+    return repo
+
+
+@unittest.skipIf(os.name == "nt", "macOS rules, and the fixtures need symlinks")
+class DownloadCase(ProvenRuleCase):
+    def setUp(self):
+        super().setUp()
+        self.saved_open = cr._files_open_elsewhere
+        cr._files_open_elsewhere = lambda near: set()
+        self.project = self.home / "code" / "voice"
+        self.project.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.lib = self.project / "tmp" / "lib"
+        self.hub = self.project / "tmp" / "hf" / "hub"
+
+    def tearDown(self):
+        cr._files_open_elsewhere = self.saved_open
+        super().tearDown()
+
+    def scan(self, rule_id):
+        with unittest.mock.patch.object(cr, "PLATFORM", "macos"):
+            return {c.path for c in cr.discover_projects([self.home], 9, None) if c.rule_id == rule_id}
+
+
+class TestPackagesCopy(DownloadCase):
+    RULE = "python-packages-copy"
+
+    def why(self, path=None):
+        path = path or self.lib
+        return cr.packages_layout(path) or cr.packages_contents(path)
+
+    def test_ordinary_installs_pass(self):
+        install(self.lib, command="tool")                                   # uv
+        install(self.lib, "other", installer=b"pip\n", command="old", pip=True)  # pip
+        # setuptools carries packages of its own, with records that do not add up
+        install(self.lib, "setuptools", files={
+            "setuptools/__init__.py": b"", "setuptools/_vendor/wheel-1.dist-info/RECORD": b"bin/wheel,,\n"})
+        put(self.lib / ".lock")
+        put(self.lib / ".DS_Store", b"x")
+        put(self.lib / "pkg" / "__pycache__" / "__init__.cpython-312.pyc", b"x")
+        self.assertEqual(self.why(), "")
+        self.assertEqual(self.scan(self.RULE), {self.lib})
+
+    def test_cleared_and_outside_bytecode_does_not_count(self):
+        info = install(self.lib)
+        with open(info / "RECORD", "a", encoding="utf-8") as f:
+            f.write("pkg/__pycache__/gone.cpython-312.pyc,,\n../../../Caches/x.cpython-39.pyc,,\n")
+        self.assertEqual(self.why(), "")
+
+    def test_each_of_these_refuses(self):
+        def record(text):
+            with open(self.info / "RECORD", "a", encoding="utf-8") as f:
+                f.write(text)
+        h = "sha256=" + b64sha(b"")
+        cases = [
+            (lambda: put(self.lib / "pkg" / "__init__.py", b"x = 2\n"), "a file does not match its checksum"),
+            (lambda: put(self.lib / "notes.txt", b"mine"), "holds a file no package installed"),
+            (lambda: put(self.lib / "pkg" / "__pycache__" / "mine.cpython-312.pyc"),
+             "holds a file no package installed"),
+            (lambda: (self.lib / "pkg" / "link").symlink_to(self.home), "holds a link"),
+            (lambda: (self.lib / "pkg" / "__init__.py").unlink(), "a package file is missing"),
+            (lambda: (self.info / "RECORD").unlink(), "a package has no install record"),
+            (lambda: put(self.info / "RECORD", b""), "a package has no install record"),
+            (lambda: (self.info / "INSTALLER").unlink(), "a package was not installed by pip or uv"),
+            (lambda: put(self.info / "INSTALLER", b"conda"), "a package was not installed by pip or uv"),
+            (lambda: put(self.info / "direct_url.json", b"{}"), "a package came from a folder or a link"),
+            (lambda: record(f"../../secret.txt,{h},0\n"), "a package lists a file outside the folder"),
+            (lambda: record(f"/etc/hosts,{h},0\n"), "a package lists a file outside the folder"),
+            (lambda: record(f"../../bin/../../x,{h},0\n"), "a package lists a file outside the folder"),
+            (lambda: (put(self.lib / "a.txt"), record("a.txt,,\n")), "a package file has no checksum"),
+            (lambda: (put(self.lib / "a.txt"), record("a.txt,md5=abc,\n")), "a package file has no checksum"),
+            (lambda: (put(self.lib / "a.txt", b"mine"), record("a.txt,sha256=,\n")),
+             "a package file has no checksum"),
+        ]
+        for i, (spoil, reason) in enumerate(cases):
+            with self.subTest(i=i, reason=reason):
+                shutil.rmtree(self.lib, ignore_errors=True)
+                self.info = install(self.lib)
+                self.assertEqual(self.why(), "")
+                spoil()
+                self.assertEqual(self.why(), reason)
+
+    def test_a_live_python_is_never_a_copy(self):
+        for rel in ("py/lib/python3.14/site-packages", "x/dist-packages", "x/_vendor", "Tool.app/lib"):
+            install(self.project / rel)
+            self.assertEqual(self.why(self.project / rel), "part of a live Python installation", rel)
+        for marker in ("pyvenv.cfg", "conda-meta/history"):
+            env = self.project / marker.split("/")[0].strip(".cfg")
+            put(env / marker)
+            install(env / "libs")
+            self.assertEqual(self.why(env / "libs"), "part of a live Python installation", marker)
+        self.assertEqual(self.scan(self.RULE), set())
+
+    def test_a_folder_holding_a_copy_and_real_work_is_not_claimed(self):
+        install(self.lib)
+        put(self.project / "tmp" / "best.pt", b"trained")
+        self.assertEqual(self.scan(self.RULE), {self.lib})
+
+
+class TestModelCopy(DownloadCase):
+    RULE = "hf-model-copy"
+
+    def why(self, path):
+        return cr.hf_layout(path) or cr.hf_contents(path)
+
+    def test_an_ordinary_download_passes(self):
+        repo = download_model(self.hub)
+        put(repo / ".DS_Store", b"x")
+        self.assertEqual(self.why(repo), "")
+        self.assertEqual(self.scan(self.RULE), {repo})
+
+    def test_each_of_these_refuses(self):
+        blob = lambda r: next(p for p in (r / "blobs").iterdir() if len(p.name) == 64)
+        other = "a download does not have this file"
+        cases = [
+            (lambda r: put(blob(r), b"changed"), "a file does not match its checksum"),
+            (lambda r: put(r / "blobs" / ("a" * 64 + ".incomplete")), "the download is not finished"),
+            (lambda r: put(r / "blobs" / "notes.txt"), other),
+            (lambda r: put(r / "blobs" / "deep" / ("a" * 64)), other),
+            (lambda r: put(r / "refs" / "eval-notes.md", b"mine"), other),
+            (lambda r: put(r / ".no_exist" / COMMIT / "notes.txt", b"mine"), other),
+            (lambda r: put(r / "trees" / "notes.json", b"[]"), other),
+            (lambda r: put(r / "trees" / f"{COMMIT}.json", b"mine"), other),
+            (lambda r: put(r / "mine.txt"), other),
+            (lambda r: put(r / "snapshots" / COMMIT / "tuned.pt", b"mine"), other),
+            (lambda r: (r / "snapshots" / COMMIT / "out").symlink_to(self.home), other),
+            (lambda r: shutil.rmtree(r / "snapshots"), "has no downloaded version"),
+            (lambda r: self.share(blob(r)), "its files are shared with other models"),
+        ]
+        for i, (spoil, reason) in enumerate(cases):
+            with self.subTest(i=i, reason=reason):
+                shutil.rmtree(self.hub, ignore_errors=True)
+                repo = download_model(self.hub)
+                spoil(repo)
+                self.assertEqual(self.why(repo), reason)
+        self.assertEqual(self.why(self.project), "not a Hugging Face download")
+
+    def share(self, blob):
+        store = self.hub / "blobs" / "ab" / blob.name
+        store.parent.mkdir(parents=True)
+        blob.rename(store)
+        blob.symlink_to(store)
+
+
+class TestDownloadsInUse(DownloadCase):
+    """The parts of the proof about the world around the folder."""
+
+    def offered(self):
+        return cr.prove_packages_copy(self.lib)
+
+    def setUp(self):
+        super().setUp()
+        install(self.lib)
+
+    def test_a_tracked_file_refuses(self):
+        self.assertEqual(self.offered(), "")
+        subprocess.run(["git", "-C", str(self.project), "add", "-f", "tmp/lib/pkg/__init__.py"], check=True)
+        self.assertEqual(self.offered(), "git tracks files in it")
+
+    def test_a_link_from_elsewhere_in_the_project_refuses(self):
+        (self.lib.parent / "pkg").symlink_to("lib/pkg")
+        self.assertEqual(self.offered(), "a link elsewhere in the project points into it")
+        self.assertEqual(self.scan("python-packages-copy"), set())
+
+    @unittest.skipUnless(cr.PLATFORM == "macos", "needs a disk that ignores case")
+    def test_another_spelling_of_the_path_hides_nothing(self):
+        for old, new in (("Vendor", "vendor"), ("\u00c9tude", "\u00e9tude")):
+            install(self.project / old / "lib")
+            subprocess.run(["git", "-C", str(self.project), "add", "-f", old], check=True)
+            (self.project / old).rename(self.project / new)
+            self.assertEqual(cr.prove_packages_copy(self.project / new / "lib"), "git tracks files in it")
+        # reached through a link that is not in the project
+        (self.home / "models").symlink_to(self.project / "vendor")
+        self.assertEqual(cr.prove_packages_copy(self.home / "models" / "lib"), "git tracks files in it")
+        install(self.lib)
+        self.assertEqual(cr.prove_packages_copy(self.lib), "")
+        (self.project / "uses").symlink_to("TMP/LIB/pkg")
+        into = "a link elsewhere in the project points into it"
+        self.assertEqual(cr.prove_packages_copy(self.lib), into)
+
+        # the same disk under its other path
+        (self.project / "uses").unlink()
+        (self.project / "uses").symlink_to(f"/System/Volumes/Data{os.path.realpath(self.lib)}/pkg")
+        self.assertEqual(cr.prove_packages_copy(self.lib), into)
+
+        # reached through a project that links to it, from outside that project
+        store, user = self.home / "store", self.home / "code" / "user"
+        for repo in (store, user):
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        install(store / "x" / "lib")
+        (user / "vendor").symlink_to(store)
+        self.assertEqual(cr.prove_packages_copy(user / "vendor" / "x" / "lib"), "")
+        (user / "uses").symlink_to("vendor/x/lib/pkg")
+        self.assertEqual(cr.prove_packages_copy(user / "vendor" / "x" / "lib"), into)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cr.main(["explain", str(user / "vendor" / "x")])
+        self.assertIn("uses links into it", out.getvalue())
+
+    def test_a_link_search_that_hits_its_limit_refuses(self):
+        with unittest.mock.patch.object(cr, "LINK_SEARCH_LIMIT", 3):
+            self.assertEqual(self.offered(), "cannot check for links into it")
+
+    def test_open_or_unknown_refuses(self):
+        st = (self.lib / "pkg" / "__init__.py").stat()
+        cr._files_open_elsewhere = lambda near: {(st.st_dev, st.st_ino)}
+        self.assertEqual(self.offered(), "a file in it is open")
+        cr._files_open_elsewhere = lambda near: None
+        self.assertEqual(self.offered(), "cannot check for open files")
+
+    def test_the_command_line_never_deletes_one(self):
+        why, cand = self.validate(self.lib, "python-packages-copy")
+        self.assertEqual(why, "clean it in the Mac app, which moves it to the Trash")
+        freed, removed, _ = cr.delete([cand], False, [self.tmp])
+        self.assertEqual((freed, removed), (0, 0))
+        self.assertTrue((self.lib / "pkg" / "__init__.py").exists())
+
+
+class TestChatHistoryGuard(ProvenRuleCase):
+    def refuse(self, rel, rule="antigravity-backup"):
+        path = self.home / rel
+        return cr.validate_for_delete(cr.Candidate(path=path, rule_id=rule, tier="medium", label="",
+                                                   regen="", source="static"), [self.home])
+
+    def test_no_rule_can_delete_a_conversation(self):
+        write(self.home / ".claude/projects/x/1.jsonl")
+        write(self.home / ".codex/sessions/2026/1.jsonl")
+        write(self.home / ".gemini/antigravity-backup/conversations/1.pb")
+        write(self.home / ".gemini/plain/cache.bin")
+        for inside in (".claude/projects", ".claude/projects/x", ".codex/sessions/2026",
+                       ".gemini/antigravity-backup/conversations"):
+            self.assertEqual(self.refuse(inside), "chat history", inside)
+        for holder in (".claude", ".codex", ".gemini", ".gemini/antigravity-backup"):
+            self.assertEqual(self.refuse(holder), "holds chat history", holder)
+        self.assertEqual(self.refuse(".gemini/plain"), "")
+
+    @unittest.skipUnless(cr.PLATFORM == "macos", "needs a disk that ignores case")
+    def test_another_spelling_reaches_nothing(self):
+        write(self.home / "dots/claude/projects/x/1.jsonl")
+        write(self.home / ".codex/sessions/2026/1.jsonl")
+        (self.home / ".claude").symlink_to("dots/claude")
+        for inside in (".Claude/Projects/x", "dots/claude/projects/x", ".CODEX/sessions/2026"):
+            self.assertEqual(self.refuse(inside), "chat history", inside)
+            self.assertEqual(self.twin(inside), "chat history", inside)
+        for holder in ("dots", "DOTS/claude", ".Codex"):
+            self.assertEqual(self.refuse(holder), "holds chat history", holder)
+            self.assertEqual(self.twin(holder), "holds chat history", holder)
+
+    def twin(self, rel):
+        """The same folder under its other path."""
+        return cr.why_chat_history(Path(f"/System/Volumes/Data{os.path.realpath(self.home)}/{rel}"))
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs file modes")
+    def test_a_folder_that_cannot_be_read_stops_nothing_else(self):
+        write(self.home / ".codex/sessions/2026/1.jsonl")
+        write(self.home / ".gemini/plain/cache.bin")
+        (self.home / ".codex").chmod(0)
+        try:
+            self.assertEqual(self.refuse(".gemini/plain"), "")
+            self.assertEqual(self.refuse(".codex"), "holds chat history")
+        finally:
+            (self.home / ".codex").chmod(0o755)
+
+
+    @unittest.skipUnless(cr.PLATFORM == "macos", "needs a disk that ignores case")
+    def test_a_reference_folder_is_protected_under_any_spelling(self):
+        write(self.home / "Archive/app/x")
+        kept = self.home / "Archive"
+        twin = Path(f"/System/Volumes/Data{os.path.realpath(kept)}")
+        for path in (kept, self.home / "ARCHIVE", twin):
+            self.assertEqual(cr.matching_reference_root(path / "app", [kept]), kept, path)
+        self.assertEqual(cr.matching_reference_root(self.home, [kept]), kept)
+        self.assertIsNone(cr.matching_reference_root(self.home / "Archive2", [kept]))
+
+
+class TestExplain(DownloadCase):
+    def explain(self, folder):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), unittest.mock.patch.object(cr, "PLATFORM", "macos"):
+            self.assertEqual(cr.main(["explain", str(folder)]), 0)
+        return out.getvalue()
+
+    def test_parts_get_a_label_and_a_reason(self):
+        install(self.lib)
+        put(self.project / "tmp" / "run1" / "best.pt", b"w" * 9000)
+        put(self.project / "tmp" / "env" / "pyvenv.cfg", b"x" * 9000)
+        install(self.project / "tmp" / "env" / "lib" / "site-packages", files={"d/sample.csv": b"1" * 50000})
+        put(self.project / "tmp" / "blob" / "data.xyz", b"x" * 9000)
+        put(self.project / "README.md", b"uv pip install --target tmp/lib torch\n")
+        text = self.explain(self.project / "tmp")
+        for label, name in (("Can be downloaded again", "lib"), ("Probably made here", "run1"),
+                            ("Can be rebuilt", "env"), ("Not sure, keep", "blob")):
+            self.assertRegex(text, rf"{label}\s+\S*{name}\b")
+        self.assertIn("Every file matches its checksum", text)
+        self.assertIn("README.md", text)
+
+    def test_a_search_that_was_cut_short_says_so(self):
+        for i in range(cr.NOTE_FOLDER_LIMIT + 1):
+            put(self.project / "wavs" / f"{i}.txt", b"hello")
+        put(self.project / "tmp" / "blob" / "data.xyz", b"x" * 9000)
+        self.assertIn(cr._UNFINISHED, self.explain(self.project / "tmp"))
+        # scripts are read first, so a pile of text does not hide them
+        put(self.project / "wavs" / "run.sh", b"cp tmp/blob/data.xyz .")
+        self.assertIn("1 file in this project uses it: wavs/run.sh", self.explain(self.project / "tmp"))
+
+    def test_only_a_web_address_is_a_source(self):
+        text = "file:///Users/me/a.bin s3://x/y/b.bin http://e.org/c.bin https://e.org/d.bin?x=1/z https://e.org/x/e.bin/"
+        self.assertEqual(cr._URL_FILE.findall(text), ["c.bin", "d.bin"])
+
+    @unittest.skipUnless(cr.PLATFORM == "macos", "needs a disk that ignores case")
+    def test_the_spelling_it_was_typed_in_does_not_matter(self):
+        download_model(self.hub)
+        put(self.project / "run.sh", b"HF_HOME=tmp/hf python")
+        text = self.explain(self.project / "TMP" / "HF" / "HUB")
+        self.assertIn("Can be downloaded again", text)
+        self.assertIn("run.sh", text)
+        with unittest.mock.patch.object(cr, "PLATFORM", "macos"):
+            found = cr.discover_projects([self.project / "tmp" / "HF" / "HUB"], 9, None)
+        self.assertEqual([c.rule_id for c in found], ["hf-model-copy"])
+
+    def test_kept_by_git_comes_before_in_use(self):
+        put(self.project / "tmp" / "blob" / "data.xyz", b"x" * 9000)
+        subprocess.run(["git", "-C", str(self.project), "add", "-f", "tmp/blob"], check=True)
+        (self.project / "current").symlink_to("tmp/blob")
+        self.assertRegex(self.explain(self.project / "tmp"), r"Irreplaceable\s+blob")
+
+    def test_a_changed_download_says_why_not(self):
+        install(self.lib)
+        put(self.lib / "pkg" / "__init__.py", b"mine")
+        text = self.explain(self.project / "tmp")
+        self.assertNotIn("Can be downloaded again", text)
+        self.assertIn("a file does not match its checksum", text)
+
+    def test_chat_history_is_irreplaceable(self):
+        put(self.home / ".claude" / "projects" / "x" / "1.jsonl", b"x" * 9000)
+        self.assertRegex(self.explain(self.home / ".claude"), r"Irreplaceable\s+\S*projects")
+
+
+class TestSimulatorRuntimes(unittest.TestCase):
+    LISTING = json.dumps({
+        "AAAA": {"identifier": "AAAA", "version": "18.1", "sizeBytes": 7 * 1024 ** 3,
+                 "platformIdentifier": "com.apple.platform.iphonesimulator", "deletable": True},
+        "BBBB": {"identifier": "BBBB", "version": "11.0", "sizeBytes": 9 * 1024 ** 3,
+                 "platformIdentifier": "com.apple.platform.watchsimulator", "deletable": True},
+        "CCCC": {"identifier": "CCCC", "version": "17.0", "sizeBytes": 1, "deletable": False},
+    })
+
+    def test_lists_deletable_runtimes_largest_first(self):
+        self.assertEqual(cr.parse_simulator_runtimes(self.LISTING), [
+            ("BBBB", "watchsimulator 11.0", 9 * 1024 ** 3),
+            ("AAAA", "iphonesimulator 18.1", 7 * 1024 ** 3)])
+
+    def test_anything_unexpected_lists_nothing(self):
+        for text in ("", "{}", "[]", "null", "not json", '{"A": 1}', '{"A": {"identifier": 5}}',
+                     '{"A": {"identifier": "x; rm -rf ~", "deletable": true}}'):
+            self.assertEqual(cr.parse_simulator_runtimes(text), [], text)
 
 
 @unittest.skipUnless(cr.PLATFORM == "macos", "Adobe leftovers are a macOS rule")
@@ -721,7 +1403,7 @@ class TestProvenRulesStayOutOfTheGui(unittest.TestCase):
             self.assertIn(rule.tier, cr.TIER_ORDER, rule.id)
             self.assertTrue(rule.label and rule.regen and rule.proof, rule.id)
             self.assertTrue(callable(rule.prove), rule.id)
-            self.assertTrue(callable(rule.find) or rule.dir_name, rule.id)
+            self.assertTrue(callable(rule.find) or rule.dir_name or rule.trash, rule.id)
 
     def test_generated_copy_is_current(self):
         committed = Path(__file__).resolve().parent.parent / "gui" / "rules.generated.json"

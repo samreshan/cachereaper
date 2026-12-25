@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::insights::{Insight, InsightKind, PermittedAction};
+use crate::mentions::Notes;
 use crate::{can_clean, Finding, NodeState, Target, Tree, NONE};
 
 /// A tree this small is sent whole. It costs a few megabytes and is typically
@@ -77,6 +78,12 @@ pub struct FindingPayload {
     pub path: String,
     /// whether `purge` would accept it; false means "look, but not from here"
     pub can_clean: bool,
+    /// cleaning moves it to the Trash; it is not deleted
+    pub to_trash: bool,
+    /// the packages or the model in a download
+    pub contents: Vec<String>,
+    /// who in the project mentions it: "1 file in this project uses it: run.sh"
+    pub used_by: String,
 }
 
 /// One large file, for drawing inside its folder. Never a deletion target.
@@ -208,20 +215,35 @@ impl<'a> CompactTree<'a> {
         &self,
         allowed: &[PathBuf],
         reference_roots: &[PathBuf],
+        notes: &mut Notes,
     ) -> Vec<FindingPayload> {
         self.findings
             .iter()
-            .map(|finding| FindingPayload {
-                node_id: finding.node,
-                rule_id: finding.rule_id.clone(),
-                tier: finding.tier.clone(),
-                label: finding.label.clone(),
-                regen: finding.regen.clone(),
-                warning: finding.warn.clone(),
-                source: finding.source.to_string(),
-                reclaimable_size: finding.size,
-                path: finding.path.to_string_lossy().into_owned(),
-                can_clean: can_clean(&target(finding), allowed, reference_roots),
+            .map(|finding| {
+                let to_trash = crate::proven::rule(&finding.rule_id).is_some_and(|rule| rule.trash);
+                let (contents, used_by) = if to_trash {
+                    (
+                        crate::downloads::summary(&finding.rule_id, &finding.path),
+                        notes.used_by(&finding.path),
+                    )
+                } else {
+                    Default::default()
+                };
+                FindingPayload {
+                    to_trash,
+                    contents,
+                    used_by,
+                    node_id: finding.node,
+                    rule_id: finding.rule_id.clone(),
+                    tier: finding.tier.clone(),
+                    label: finding.label.clone(),
+                    regen: finding.regen.clone(),
+                    warning: finding.warn.clone(),
+                    source: finding.source.to_string(),
+                    reclaimable_size: finding.size,
+                    path: finding.path.to_string_lossy().into_owned(),
+                    can_clean: can_clean(&target(finding), allowed, reference_roots),
+                }
             })
             .collect()
     }
@@ -506,7 +528,10 @@ mod tests {
         assert_eq!(nodes[id as usize].r.as_deref(), Some("node-modules"));
         assert_eq!(nodes[id as usize].k, 1, "its contents still fold");
         assert_eq!(nodes.iter().filter(|node| node.r.is_some()).count(), 1);
-        assert_eq!(compact.finding_payload(&[], &[])[0].node_id, id);
+        assert_eq!(
+            compact.finding_payload(&[], &[], &mut Notes::default())[0].node_id,
+            id
+        );
     }
 
     /// The planner answers from the insights the shell stored, so ids have to
@@ -548,7 +573,8 @@ mod tests {
         let outside = tree.dir(0, "node_modules", 5_000);
         let tree = tree.build();
         let compact = CompactTree::new(&tree, vec![finding(&tree, outside)]);
-        let findings = compact.finding_payload(&[PathBuf::from("/elsewhere")], &[]);
+        let findings =
+            compact.finding_payload(&[PathBuf::from("/elsewhere")], &[], &mut Notes::default());
         assert!(!findings[0].can_clean);
         let mut insights = build_insights(compact.findings(), &AnalysisSummary::cache());
         withhold_uncleanable(&mut insights, &findings);

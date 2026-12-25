@@ -41,6 +41,9 @@ export function gridValues(min, max, unit) {
   return values.map((value) => value * unit);
 }
 
+/** A cleaning that moved downloads to the Trash. */
+const inTrash = (entry) => entry.action === "cache-purge" && Boolean(entry.recoverable);
+
 export default {
   id: "history",
 
@@ -134,8 +137,8 @@ export default {
     }
     ui.fill(this.body,
       h("div", { class: "history-bar" },
-        h("p", null, receipts ? "Receipts are a record. They cannot undo a cleaning." : "These records help you put files back."),
-        receipts > 0 && ui.button({ label: "Clear receipts…", onClick: () => this.clear(receipts) })),
+        h("p", null, receipts ? (entries.some(inTrash) ? "Receipts are a record. Only what went to the Trash can be put back, from there." : "Receipts are a record. They cannot undo a cleaning.") : "These records help you put files back."),
+        receipts > 0 && ui.button({ label: "Clear receipts…", onClick: () => this.clear(receipts, entries.some(inTrash)) })),
       [...groups].map(([title, rows]) => h("section", { class: "history-group" }, h("h2", null, title), ui.list(rows.map((entry) => this.activityRow(entry))))),
       entries.length > this.limit && h("div", { class: "history-more" }, ui.button({ label: `Show ${format.count(Math.min(PAGE, entries.length - this.limit))} more`, variant: "plain", onClick: () => { this.limit += PAGE; this.drawActivity(entries); } })));
   },
@@ -185,10 +188,12 @@ export default {
       try { receipt = await call("history_detail", { receiptId: entry.id }); } catch (error) { console.error(error); }
     }
     const items = receipt?.items?.length
-      ? receipt.items.map((item) => ({ path: item.path, state: item.status, size: item.estimated_bytes, reason: item.reason, regen: item.regen, tier: item.tier }))
+      ? receipt.items.map((item) => ({ path: item.path, state: item.status, size: item.estimated_bytes, reason: item.reason, regen: item.regen, tier: item.tier, contents: item.contents || [], trashed: Boolean(item.trashed_to) }))
       : (entry.items || []).map((item) => ({ path: item.path, state: item.state, size: item.logical_size, reason: item.detail, regen: "" }));
     const line = (item) => h("div", { class: "receipt-item", oncontextmenu: (event) => contextMenu(event, { path: item.path, isFolder: false }) },
-      h("div", null, ui.pathText(item.path), item.state === "skipped" ? h("small", null, `Skipped: ${item.reason || "no reason recorded"}`) : item.regen && h("small", null, howBack(item.regen, item.tier).lead, howBack(item.regen, item.tier).text)),
+      h("div", null, ui.pathText(item.path), item.state === "skipped" ? h("small", null, `Skipped: ${item.reason || "no reason recorded"}`) : item.regen && h("small", null, howBack(item.regen, item.tier).lead, howBack(item.regen, item.tier).text),
+        item.trashed && h("small", null, "Moved to the Trash. Put it back from there until you empty it."),
+        item.contents?.length > 0 && ui.disclosure({ summary: "What was in it", content: h("small", { class: "receipt-contents" }, item.contents.join("\n")) })),
       h("b", null, human(item.size || 0)));
     const skipped = items.filter((item) => item.state === "skipped");
     const done = items.filter((item) => item.state !== "skipped");
@@ -219,7 +224,7 @@ export default {
 
   async deleteEntry(entry) {
     const { ui, call } = this.ctx;
-    if (!(await ui.confirmDialog({ title: "Delete this receipt?", message: "Only the record is deleted. Your files are not affected.", confirmLabel: "Delete receipt", danger: true }))) return;
+    if (!(await ui.confirmDialog({ title: "Delete this receipt?", message: `Only the record is deleted. Your files are not affected.${inTrash(entry) ? " It holds the list of what was in the downloads you moved to the Trash, which you may need to download them again." : ""}`, confirmLabel: "Delete receipt", danger: true }))) return;
     try {
       await call("history_delete", { receiptId: entry.id });
       ui.toast("Receipt deleted");
@@ -229,10 +234,10 @@ export default {
     this.load();
   },
 
-  async clear(count) {
+  async clear(count, trashed) {
     const { ui, call, format } = this.ctx;
     const ok = await ui.confirmDialog({
-      title: `Clear ${format.plural(count, "receipt")}?`, message: "This deletes the records of past cleaning. Quarantine and Trash records stay, so you can still put files back.",
+      title: `Clear ${format.plural(count, "receipt")}?`, message: `This deletes the records of past cleaning. Quarantine and Trash records stay, so you can still put duplicate files back.${trashed ? " It also deletes the lists of packages and models in the downloads you moved to the Trash. You may need those lists to download them again." : ""}`,
       confirmLabel: "Clear receipts", danger: true,
     });
     if (!ok) return;
